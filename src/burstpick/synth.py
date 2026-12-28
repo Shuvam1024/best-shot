@@ -14,7 +14,7 @@ import json
 import shutil
 import subprocess
 from collections.abc import Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Literal
@@ -505,3 +505,404 @@ def make_video(
         raise RuntimeError(f"ffmpeg encode failed: {err.strip()[:300]}")
     path.with_suffix(".truth.json").write_text(json.dumps(truth))
     return truth
+
+
+# --------------------------------------------------------------------------- people
+
+
+SKIN_TONES: tuple[tuple[float, float, float], ...] = (
+    (0.96, 0.80, 0.69),
+    (0.88, 0.68, 0.54),
+    (0.78, 0.56, 0.41),
+    (0.62, 0.42, 0.29),
+    (0.45, 0.29, 0.20),
+    (0.32, 0.20, 0.14),
+)
+HAIR = ((0.07, 0.05, 0.04), (0.20, 0.12, 0.07), (0.33, 0.22, 0.12), (0.12, 0.10, 0.10))
+SHIRTS = ((0.15, 0.25, 0.45), (0.12, 0.35, 0.30), (0.30, 0.30, 0.34), (0.42, 0.42, 0.48),
+          (0.10, 0.12, 0.18), (0.25, 0.40, 0.55))  # fmt: skip
+IRIS = ((0.25, 0.15, 0.08), (0.12, 0.08, 0.05), (0.20, 0.32, 0.45), (0.22, 0.30, 0.18))
+
+PeopleVariant = Literal[
+    "hero", "blink", "half_blink", "mid_speech", "motion", "turned_away", "off_center", "soft",
+]  # fmt: skip
+PEOPLE_VARIANTS: tuple[str, ...] = (
+    "blink", "half_blink", "mid_speech", "motion", "turned_away", "off_center", "soft",
+)  # fmt: skip
+PEOPLE_FLAWS = {
+    "blink": "blink_detected",
+    "half_blink": "half_blink",
+    "mid_speech": "mid_speech_mouth",
+    "motion": "motion_blur",
+    "turned_away": "turned_away",
+    "off_center": "weak_composition",
+    "soft": "soft_subject",
+}
+
+
+@dataclass(frozen=True)
+class FaceState:
+    """Expression of one rendered face. Openness 0 = closed, 1 = fully open."""
+
+    eye_left: float = 1.0
+    eye_right: float = 1.0
+    smile: float = 0.6
+    mouth_open: float = 0.0
+    asym: float = 0.0
+    yaw: float = 0.0
+    brow: float = 0.0
+
+
+@dataclass(frozen=True)
+class PersonSpec:
+    cx: float
+    cy: float
+    width: float  # face width as a fraction of image width
+    skin: tuple[float, float, float]
+    hair: tuple[float, float, float]
+    shirt: tuple[float, float, float]
+    iris: tuple[float, float, float]
+
+
+@dataclass(frozen=True)
+class FaceTruth:
+    box: tuple[float, float, float, float]
+    eye_open: float
+    blink: bool
+    half_blink: bool
+    mid_speech: bool
+    smile: float
+    yaw: float
+
+
+@dataclass(frozen=True)
+class PeopleFrame:
+    file: str
+    burst: int
+    scene: str
+    variant: str
+    is_best: bool
+    flaw: str | None
+    timestamp: str
+    faces: tuple[FaceTruth, ...]
+    victim: int | None = None
+
+
+def _ellipse(
+    xx: FloatArray, yy: FloatArray, cx: float, cy: float, rx: float, ry: float
+) -> FloatArray:
+    out: FloatArray = ((((xx - cx) / rx) ** 2 + ((yy - cy) / ry) ** 2) <= 1.0).astype(np.float32)
+    return out
+
+
+def _paint(canvas: FloatArray, mask: FloatArray, color: FloatArray | Sequence[float]) -> None:
+    m = mask[..., None]
+    canvas *= 1.0 - m
+    canvas += m * np.asarray(color, dtype=np.float32)
+
+
+def render_person(
+    size: tuple[int, int], person: PersonSpec, state: FaceState, ss: int = 2
+) -> tuple[FloatArray, FloatArray, tuple[float, float, float, float]]:
+    """Rasterise one person (head, hair, face features, neck, shoulders), anti-aliased.
+
+    Returns an (H, W, 3) colour layer, an (H, W) alpha and the face box (normalised).
+    """
+    w, h = size
+    fw = person.width * w
+    fh = 1.3 * fw
+    fx, fy = person.cx * w, person.cy * h
+    x0 = int(max(0, fx - 1.3 * fw))
+    x1 = int(min(w, fx + 1.3 * fw + 1))
+    y0 = int(max(0, fy - 0.8 * fh))
+    y1 = h
+    if x1 <= x0 or y1 <= y0:
+        return np.zeros((h, w, 3), np.float32), np.zeros((h, w), np.float32), (0, 0, 0, 0)
+    gy, gx = np.mgrid[0 : (y1 - y0) * ss, 0 : (x1 - x0) * ss].astype(np.float32)
+    xx = x0 + (gx + 0.5) / ss
+    yy = y0 + (gy + 0.5) / ss
+    col = np.zeros((*xx.shape, 3), np.float32)
+    alpha = np.zeros(xx.shape, np.float32)
+    skin = np.asarray(person.skin, np.float32)
+    hair = np.asarray(person.hair, np.float32)
+    s = state.yaw * 0.18 * fw
+    # Fine skin texture (pores, micro-contrast) and hair strands: real faces are not flat,
+    # and this detail is exactly what defocus and motion blur destroy.
+    trng = np.random.default_rng(abs(hash((person.skin, person.hair, person.shirt))) % (1 << 32))
+    grain = trng.normal(0.0, 1.0, xx.shape).astype(np.float32)
+    grain = 0.5 * grain + 0.25 * (np.roll(grain, 1, 0) + np.roll(grain, 1, 1))
+    skin_tex = (1.0 + 0.07 * grain)[..., None]
+    strands = (1.0 + 0.22 * (0.6 * np.roll(grain, 3, 0) + 0.4 * np.sin(xx * 1.7 + 4.0 * grain)))[
+        ..., None
+    ]
+
+    def add(mask: FloatArray, color: FloatArray | Sequence[float]) -> None:
+        _paint(col, mask, color)
+        np.maximum(alpha, mask, out=alpha)
+
+    torso = _ellipse(xx, yy, fx, fy + 1.3 * fh, 1.1 * fw, 0.85 * fh)
+    shade = 1.0 - 0.25 * np.clip((yy - fy - 0.6 * fh) / fh, 0, 1)[..., None]
+    add(torso, np.asarray(person.shirt, np.float32) * shade)
+    neck = ((np.abs(xx - fx) < 0.22 * fw) & (yy > fy + 0.2 * fh) & (yy < fy + 0.9 * fh)).astype(
+        np.float32
+    )
+    add(neck, skin * 0.86 * skin_tex)
+    add(_ellipse(xx, yy, fx + 0.2 * s, fy - 0.1 * fh, 0.57 * fw, 0.56 * fh), hair * strands)
+    rx = 0.5 * fw * (1 - 0.1 * abs(state.yaw))
+    head = _ellipse(xx, yy, fx + 0.3 * s, fy, rx, 0.5 * fh)
+    r2 = ((xx - fx - 0.3 * s) / rx) ** 2 + ((yy - fy) / (0.5 * fh)) ** 2
+    add(head, skin * (1.0 - 0.12 * np.clip(r2, 0, 1))[..., None] * skin_tex)
+    fringe_edge = fy - 0.27 * fh + 0.03 * fh * np.cos((xx - fx) / fw * 9.0)
+    fringe = _ellipse(xx, yy, fx + 0.2 * s, fy - 0.1 * fh, 0.57 * fw, 0.56 * fh) * (
+        yy < fringe_edge
+    )
+    add(fringe.astype(np.float32), hair * strands)
+
+    # Brows and eyes. k = -1 image-left, +1 image-right.
+    ey = fy - 0.06 * fh
+    ew = 0.2 * fw
+    lash = np.array([0.06, 0.04, 0.04], np.float32)
+    for k, openness in ((-1, state.eye_left), (1, state.eye_right)):
+        ex = fx + s + k * 0.21 * fw
+        # Foreshortening: the eye on the side the head turns toward gets narrower.
+        ewk = ew * (1.0 - 0.4 * max(0.0, k * state.yaw))
+        bx = (xx - ex) / (0.13 * fw)
+        inner = np.clip(-k * bx, 0, 1)  # 1 toward the nose
+        by = ey - 0.115 * fh - state.brow * 0.03 * fh - 0.02 * fh * (1 - bx**2)
+        by = by + max(0.0, -state.brow) * 0.025 * fh * inner
+        brow = ((np.abs(bx) <= 1) & (np.abs(yy - by) < 0.013 * fh)).astype(np.float32)
+        add(brow, hair * 0.9)
+        if openness > 0.12:
+            b = 0.18 * ewk * openness
+            sclera = _ellipse(xx, yy, ex, ey, ewk / 2, b)
+            ring = _ellipse(xx, yy, ex, ey - 0.25 * b, ewk / 2 + 0.04 * ewk, b + 0.05 * ewk) * (
+                yy < ey
+            )
+            add(ring.astype(np.float32), lash)
+            add(sclera, (0.93, 0.92, 0.90))
+            add(sclera * _ellipse(xx, yy, ex, ey, 0.22 * ewk, 0.22 * ewk), person.iris)
+            add(sclera * _ellipse(xx, yy, ex, ey, 0.09 * ewk, 0.09 * ewk), (0.02, 0.02, 0.02))
+            add(
+                sclera * _ellipse(xx, yy, ex + 0.06 * ewk, ey - 0.05 * ewk, 0.03 * ewk, 0.03 * ewk),
+                (1, 1, 1),
+            )
+        else:
+            dx = (xx - ex) / (ewk / 2)
+            cy_l = ey + 0.06 * ewk * (1 - dx**2)
+            closed = ((np.abs(dx) <= 1) & (np.abs(yy - cy_l) < 0.035 * ewk)).astype(np.float32)
+            add(closed, lash)
+    nose = _ellipse(xx, yy, fx + 1.2 * s, fy + 0.13 * fh, 0.07 * fw, 0.035 * fh)
+    add(nose, skin * 0.88)
+
+    # Mouth: centre line with smile curvature and asymmetry, opening and lips.
+    mcx, mcy = fx + 1.1 * s, fy + 0.25 * fh
+    mw = 0.40 * fw * (1 + 0.15 * max(state.smile, 0.0))
+    u = (xx - mcx) / (mw / 2)
+    inside = np.abs(u) <= 1
+    uu = np.clip(u, -1, 1) ** 2
+    c = mcy - state.smile * 0.065 * fh * uu + state.asym * 0.045 * fh * np.clip(u, -1, 1)
+    o = state.mouth_open * 0.10 * fh * (1 - uu) ** 0.6
+    t = 0.026 * fh * np.sqrt(1 - uu) + 0.004 * fh
+    lips = (inside & (np.abs(yy - c) < o + t)).astype(np.float32)
+    lip = 0.45 * skin + 0.55 * np.array([0.70, 0.22, 0.27], np.float32)
+    add(lips, lip)
+    if state.mouth_open > 0.02:
+        cav = inside & (np.abs(yy - c) < o)
+        add(cav.astype(np.float32), (0.12, 0.03, 0.04))
+        if state.smile > 0.3:
+            teeth = cav & (yy < c - 0.25 * o)
+            add(teeth.astype(np.float32), (0.92, 0.90, 0.85))
+    # Downsample the supersampled layer (premultiplied) back to pixels.
+    hh, ww = y1 - y0, x1 - x0
+    a = alpha.reshape(hh, ss, ww, ss).mean(axis=(1, 3))
+    pc = (col * alpha[..., None]).reshape(hh, ss, ww, ss, 3).mean(axis=(1, 3))
+    out_c = np.zeros((h, w, 3), np.float32)
+    out_a = np.zeros((h, w), np.float32)
+    out_a[y0:y1, x0:x1] = a
+    out_c[y0:y1, x0:x1] = pc / np.maximum(a[..., None], 1e-6)
+    box = ((fx + 0.3 * s - 0.5 * fw) / w, (fy - 0.5 * fh) / h, fw / w, fh / h)
+    return out_c, out_a, box
+
+
+def _people_background(rng: np.random.Generator, size: tuple[int, int]) -> FloatArray:
+    """Out-of-focus, cool-toned background with bokeh highlights (never skin coloured)."""
+    w, h = size
+    hue = float(rng.uniform(0.28, 0.68))
+    y = np.linspace(0, 1, h, dtype=np.float32)[:, None, None]
+    top = np.array(_hsv(hue, 0.35, 0.75), np.float32)
+    bot = np.array(_hsv(hue + 0.08, 0.55, 0.35), np.float32)
+    bg = np.broadcast_to(top * (1 - y) + bot * y, (h, w, 3)).copy()
+    tex = _fractal(rng, h, w, 4)[..., None]
+    bg *= 0.75 + 0.5 * tex
+    yy, xx = np.mgrid[0:h, 0:w]
+    for _ in range(int(rng.integers(10, 22))):
+        cx, cy = rng.uniform(0, w), rng.uniform(0, 0.7 * h)
+        r = rng.uniform(0.008, 0.03) * w
+        disk = ((xx - cx) ** 2 + (yy - cy) ** 2 <= r * r).astype(np.float32)[..., None]
+        c = np.array(_hsv(hue + float(rng.uniform(-0.1, 0.1)), 0.25, 1.0), np.float32)
+        bg = bg * (1 - 0.6 * disk) + 0.6 * disk * c
+    out: FloatArray = np.clip(fft_convolve(bg.astype(np.float32), disk_kernel(0.012 * w)), 0, 1)
+    return out
+
+
+def _random_person(rng: np.random.Generator, cx: float, cy: float, width: float) -> PersonSpec:
+    def pick(opts: Sequence[tuple[float, float, float]]) -> tuple[float, float, float]:
+        return opts[int(rng.integers(len(opts)))]
+
+    return PersonSpec(cx, cy, width, pick(SKIN_TONES), pick(HAIR), pick(SHIRTS), pick(IRIS))
+
+
+def _base_state(rng: np.random.Generator) -> FaceState:
+    return FaceState(smile=float(rng.uniform(0.55, 0.85)), brow=float(rng.uniform(-0.1, 0.2)))
+
+
+def render_people(
+    size: tuple[int, int],
+    people: Sequence[PersonSpec],
+    states: Sequence[FaceState],
+    background: FloatArray,
+    *,
+    motion: tuple[float, float] | None = None,
+    defocus: float = 0.0,
+    noise: float = 0.006,
+    seed: int = 0,
+) -> tuple[ByteArray, list[tuple[float, float, float, float]]]:
+    img = background.copy()
+    boxes = []
+    for p, st in zip(people, states, strict=True):
+        c, a, box = render_person(size, p, st)
+        img = img * (1 - a[..., None]) + c * a[..., None]
+        boxes.append(box)
+    if defocus > 0:
+        img = fft_convolve(img.astype(np.float32), disk_kernel(defocus))
+    if motion is not None:
+        img = fft_convolve(img.astype(np.float32), motion_kernel(motion[0], motion[1]))
+    rng = np.random.default_rng(seed)
+    img = (img + rng.normal(0, noise, img.shape)).astype(np.float32)
+    return to_uint8(np.clip(img, 0, 1).astype(np.float32)), boxes
+
+
+def _truth(box: tuple[float, float, float, float], st: FaceState) -> FaceTruth:
+    e = min(st.eye_left, st.eye_right)
+    return FaceTruth(
+        box=tuple(round(v, 5) for v in box),  # type: ignore[arg-type]
+        eye_open=round(e, 3), blink=e <= 0.12, half_blink=0.12 < e < 0.5,
+        mid_speech=st.mouth_open >= 0.35 and st.smile < 0.3, smile=round(st.smile, 3),
+        yaw=round(st.yaw, 3),
+    )  # fmt: skip
+
+
+def people_burst(
+    seed: int,
+    scene: Literal["group", "moving"] = "group",
+    frames: int = 8,
+    size: tuple[int, int] = (960, 640),
+    n_people: int = 3,
+) -> list[tuple[ByteArray, str, list[FaceTruth], int | None]]:
+    """Render one burst: exactly one hero frame plus flawed variants of the same moment.
+
+    The hero has everyone's eyes open, natural expressions, no blur and good framing.
+    Every other frame carries one controlled flaw (a single person blinking, half-
+    blinking, mid-speech or turned away; camera shake; missed focus; weak framing).
+    """
+    rng = np.random.default_rng(seed)
+    bg = _people_background(rng, size)
+    if scene == "group":
+        width = float(rng.uniform(0.12, 0.145))
+        gap = width * float(rng.uniform(1.55, 1.8))
+        cy = float(rng.uniform(0.36, 0.39))
+        xs = [0.5 + (i - (n_people - 1) / 2) * gap for i in range(n_people)]
+        people = [_random_person(rng, x, cy + float(rng.normal(0, 0.01)), width) for x in xs]
+    else:
+        n_people = 1
+        people = [_random_person(rng, float(rng.uniform(0.4, 0.6)), float(rng.uniform(0.37, 0.40)),
+                                 float(rng.uniform(0.2, 0.24)))]  # fmt: skip
+    base = [_base_state(rng) for _ in people]
+    pool = list(PEOPLE_VARIANTS)
+    if scene == "moving":
+        pool = [v for v in pool if v != "turned_away"]
+    k = frames - 1
+    flawed = (rng.choice(pool, size=k, replace=k > len(pool))).tolist()
+    variants = ["hero", *flawed]
+    rng.shuffle(variants)
+    out = []
+    for i, v in enumerate(variants):
+        st = [
+            replace(b, smile=float(np.clip(b.smile + rng.normal(0, 0.05), 0.45, 0.9))) for b in base
+        ]
+        ppl = list(people)
+        drift = (i - frames / 2) * (0.012 if scene == "moving" else 0.0015)
+        ppl = [replace(p, cx=p.cx + drift + float(rng.normal(0, 0.002))) for p in ppl]
+        victim: int | None = None
+        motion = None
+        defocus = 0.0
+        if v in ("blink", "half_blink", "mid_speech", "turned_away"):
+            victim = int(rng.integers(len(ppl)))
+            b = st[victim]
+            if v == "blink":
+                st[victim] = replace(b, eye_left=0.0, eye_right=0.0)
+            elif v == "half_blink":
+                e = float(rng.uniform(0.28, 0.38))
+                st[victim] = replace(b, eye_left=e, eye_right=e)
+            elif v == "mid_speech":
+                st[victim] = replace(b, smile=float(rng.uniform(-0.1, 0.1)), mouth_open=float(rng.uniform(0.55, 0.8)),
+                                     asym=float(rng.choice([-1, 1]) * rng.uniform(0.3, 0.5)))  # fmt: skip
+            else:
+                st[victim] = replace(b, yaw=float(rng.choice([-1, 1]) * rng.uniform(0.75, 0.95)))
+        elif v == "motion":
+            angle = 0.0 if scene == "moving" else float(rng.uniform(0, 180))
+            motion = (float(rng.uniform(9, 15)) * size[0] / 960, angle)
+        elif v == "soft":
+            defocus = float(rng.uniform(2.4, 3.2)) * size[0] / 960
+        elif v == "off_center":
+            dx = float(rng.choice([-1, 1])) * (0.24 if scene == "group" else 0.36)
+            ppl = [replace(p, cx=p.cx + dx, cy=p.cy + 0.17) for p in ppl]
+        rgb, boxes = render_people(size, ppl, st, bg, motion=motion, defocus=defocus,
+                                   seed=int(rng.integers(1 << 30)))  # fmt: skip
+        out.append((rgb, v, [_truth(bx, s_) for bx, s_ in zip(boxes, st, strict=True)], victim))
+    return out
+
+
+def make_people_shoot(
+    out_dir: Path,
+    n_group: int = 4,
+    n_moving: int = 2,
+    frames_per_burst: int = 8,
+    seed: int = 21,
+    size: tuple[int, int] = (960, 640),
+) -> list[PeopleFrame]:
+    """Write group and moving-subject bursts as EXIF-stamped JPEGs plus labels.json."""
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    rng = np.random.default_rng(seed)
+    t = datetime(2026, 10, 3, 16, 20, 0)
+    frames: list[PeopleFrame] = []
+    idx = 0
+    group: Literal["group", "moving"] = "group"
+    moving: Literal["group", "moving"] = "moving"
+    scenes = [group] * n_group + [moving] * n_moving
+    order = rng.permutation(len(scenes))
+    spec = SceneSpec(seed=0, kind="portrait")
+    for b, j in enumerate(order):
+        scene = scenes[int(j)]
+        burst = people_burst(int(rng.integers(1 << 30)), scene, frames_per_burst, size)
+        for k, (rgb, variant, truth, victim) in enumerate(burst):
+            name = f"IMG_{idx:04d}.jpg"
+            when = t + timedelta(milliseconds=95 * k)
+            _write_jpeg(out_dir / name, rgb, when, spec)
+            frames.append(PeopleFrame(name, b, scene, variant, variant == "hero",
+                                      PEOPLE_FLAWS.get(variant), when.isoformat(), tuple(truth), victim))  # fmt: skip
+            idx += 1
+        t += timedelta(seconds=int(rng.integers(30, 120)))
+    (out_dir / "labels.json").write_text(json.dumps([asdict(f) for f in frames], indent=2))
+    return frames
+
+
+def load_people_labels(path: Path) -> list[PeopleFrame]:
+    rows = json.loads(Path(path).read_text())
+    return [
+        PeopleFrame(
+            **{**r, "faces": tuple(FaceTruth(**{**f, "box": tuple(f["box"])}) for f in r["faces"])}
+        )
+        for r in rows
+    ]

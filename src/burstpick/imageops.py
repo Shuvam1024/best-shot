@@ -188,3 +188,67 @@ def grid_for(height: int, width: int, long_cells: int) -> tuple[int, int]:
     if width >= height:
         return max(2, round(long_cells * height / width)), long_cells
     return long_cells, max(2, round(long_cells * width / height))
+
+
+def rgb_to_ycbcr(rgb: FloatArray) -> FloatArray:
+    """Full-range BT.601 YCbCr on the 0-255 scale (the classic skin-chroma space)."""
+    r, g, b = rgb[..., 0] * 255.0, rgb[..., 1] * 255.0, rgb[..., 2] * 255.0
+    y = 0.299 * r + 0.587 * g + 0.114 * b
+    cb = 128.0 - 0.168736 * r - 0.331264 * g + 0.5 * b
+    cr = 128.0 + 0.5 * r - 0.418688 * g - 0.081312 * b
+    out: FloatArray = np.stack([y, cb, cr], axis=-1).astype(np.float32)
+    return out
+
+
+def label_components(mask: NDArray[np.bool_], max_iter: int = 512) -> NDArray[np.int64]:
+    """4-connected component labels of a boolean mask (-1 for background).
+
+    Vectorised min-label propagation with pointer jumping: every foreground pixel starts
+    with its own flat index, repeatedly takes the minimum label of its 4-neighbours, and
+    then jumps to its label's label. Converges in O(log diameter) jumps for typical
+    blobs, without SciPy and without a Python loop over pixels.
+    """
+    h, w = mask.shape
+    big = np.int64(h * w)
+    idx = np.arange(h * w, dtype=np.int64).reshape(h, w)
+    lab = np.where(mask, idx, big)
+    for _ in range(max_iter):
+        prev = lab
+        m = lab.copy()
+        m[1:, :] = np.minimum(m[1:, :], lab[:-1, :])
+        m[:-1, :] = np.minimum(m[:-1, :], lab[1:, :])
+        m[:, 1:] = np.minimum(m[:, 1:], lab[:, :-1])
+        m[:, :-1] = np.minimum(m[:, :-1], lab[:, 1:])
+        m = np.where(mask, m, big)
+        flat = m.ravel()
+        fg = flat < big
+        for _ in range(4):
+            flat[fg] = np.minimum(flat[fg], flat[flat[fg]])
+        lab = flat.reshape(h, w)
+        if np.array_equal(lab, prev):
+            break
+    out: NDArray[np.int64] = np.where(mask, lab, -1)
+    return out
+
+
+def component_stats(labels: NDArray[np.int64]) -> list[tuple[int, int, int, int, int, int]]:
+    """(label, area, x0, y0, x1, y1) for each component, largest first; x1/y1 exclusive."""
+    fg = labels >= 0
+    if not fg.any():
+        return []
+    ys, xs = np.nonzero(fg)
+    lab = labels[fg]
+    uniq, inv, area = np.unique(lab, return_inverse=True, return_counts=True)
+    x0 = np.full(len(uniq), labels.shape[1], dtype=np.int64)
+    y0 = np.full(len(uniq), labels.shape[0], dtype=np.int64)
+    x1 = np.zeros(len(uniq), dtype=np.int64)
+    y1 = np.zeros(len(uniq), dtype=np.int64)
+    np.minimum.at(x0, inv, xs)
+    np.minimum.at(y0, inv, ys)
+    np.maximum.at(x1, inv, xs + 1)
+    np.maximum.at(y1, inv, ys + 1)
+    rows = [
+        (int(uniq[i]), int(area[i]), int(x0[i]), int(y0[i]), int(x1[i]), int(y1[i]))
+        for i in range(len(uniq))
+    ]
+    return sorted(rows, key=lambda r: -r[1])
