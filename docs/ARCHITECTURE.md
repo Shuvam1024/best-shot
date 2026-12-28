@@ -229,6 +229,7 @@ candidates; fast action yields many.
 class FaceBackend(Protocol):
     name: str
     version: str
+
     def detect(self, rgb: ByteArray) -> list[FaceDetection]: ...
 ```
 
