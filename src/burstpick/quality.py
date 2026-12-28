@@ -33,7 +33,7 @@ from .imageops import (
     to_float,
 )
 
-QUALITY_VERSION = "q1"
+QUALITY_VERSION = "q2"
 GRID_CELLS = 24
 # Logistic calibration of subject sharpness: ~0.9 for tack-sharp, ~0.3 for 2 px defocus.
 SHARP_CENTER = 0.65
@@ -47,6 +47,13 @@ FEATURE_NAMES: tuple[str, ...] = (
     "subject_isolation",
     "bokeh_fraction",
     "motion_anisotropy",
+    "motion_blur",
+    "motion_angle",
+    "spectral_anisotropy",
+    "grad_e0",
+    "grad_e45",
+    "grad_e90",
+    "grad_e135",
     "naive_laplacian",
     "noise_sigma",
     # exposure
@@ -219,6 +226,170 @@ def _weighted_quantile(values: FloatArray, weights: FloatArray, q: float) -> flo
     return float(v[order][np.searchsorted(cw, q * cw[-1])].item()) if cw.size else 0.0
 
 
+# --------------------------------------------------------------------------- motion blur
+
+_ANGLE_BINS = 12
+
+
+def directional_spectrum(gray: FloatArray, max_side: int = 384) -> tuple[FloatArray, FloatArray]:
+    """Per-orientation high/mid spectral energy ratio of a (centre-cropped) region.
+
+    Returns (ratio per bin, bin centre angles in degrees, image convention y-up). A
+    linear motion PSF multiplies the spectrum by sinc^2 along the blur direction only,
+    so the high-to-mid band ratio collapses in that orientation while staying put in
+    the others. Using a band *ratio* per orientation cancels the anisotropy of the
+    content itself (a scene full of vertical edges has more horizontal-frequency
+    energy at every band, not just the high one).
+    """
+    h, w = gray.shape
+    if h > max_side:
+        y0 = (h - max_side) // 2
+        gray = gray[y0 : y0 + max_side]
+    if w > max_side:
+        x0 = (w - max_side) // 2
+        gray = gray[:, x0 : x0 + max_side]
+    h, w = gray.shape
+    g = gray - float(gray.mean())
+    win = np.outer(np.hanning(h), np.hanning(w)).astype(np.float32)
+    power = np.abs(np.fft.rfft2(g * win)) ** 2
+    fy = np.fft.fftfreq(h)[:, None]
+    fx = np.fft.rfftfreq(w)[None, :]
+    radius = np.sqrt(fy**2 + fx**2)
+    # Frequency-vector orientation in [0, 180) with y pointing up.
+    phi = (np.degrees(np.arctan2(fy, fx)) * -1.0) % 180.0
+    bins = np.minimum((phi / (180.0 / _ANGLE_BINS)).astype(np.int64), _ANGLE_BINS - 1)
+    mid = (radius >= 0.02) & (radius < 0.06)
+    high = (radius >= 0.12) & (radius < 0.32)
+    top = radius >= 0.42
+    floor = float(np.median(power[top])) if top.any() else 0.0
+    ratio = np.zeros(_ANGLE_BINS, dtype=np.float32)
+    for b in range(_ANGLE_BINS):
+        sel = bins == b
+        pm = float(power[sel & mid].mean()) if (sel & mid).any() else 0.0
+        ph = float(power[sel & high].mean()) if (sel & high).any() else 0.0
+        ratio[b] = max(ph - floor, 0.0) / (pm + 1e-12)
+    centres = ((np.arange(_ANGLE_BINS) + 0.5) * (180.0 / _ANGLE_BINS)).astype(np.float32)
+    return ratio, centres
+
+
+def motion_blur_estimate(gray: FloatArray) -> tuple[float, float]:
+    """(spectral anisotropy in [0, 1], blur direction in degrees) for a region."""
+    if min(gray.shape) < 32:
+        return 0.0, 0.0
+    ratio, centres = directional_spectrum(gray)
+    # Circular 3-tap smoothing across neighbouring orientations.
+    sm = (np.roll(ratio, 1) + 2 * ratio + np.roll(ratio, -1)) / 4.0
+    hi = float(np.max(sm))
+    if hi <= 1e-12:
+        return 0.0, 0.0
+    lo_i = int(np.argmin(sm))
+    aniso = 1.0 - float(sm[lo_i]) / hi
+    return float(np.clip(aniso, 0.0, 1.0)), float(centres[lo_i])
+
+
+def directional_energy(gray: FloatArray, sigma: float = 0.0) -> FloatArray:
+    """Noise-corrected mean squared derivative along 0, 45, 90 and 135 degrees (y up).
+
+    Linear motion blur along a direction removes most of the derivative energy along
+    that direction and little across it. Comparing these four numbers between frames of
+    the same burst (same content, see `burst_motion`) isolates blur from the scene's own
+    edge orientations.
+    """
+    if min(gray.shape) < 4:
+        return np.zeros(4, dtype=np.float32)
+    d0 = gray[:, 1:] - gray[:, :-1]
+    d90 = gray[1:, :] - gray[:-1, :]
+    d45 = (gray[:-1, 1:] - gray[1:, :-1]) / np.sqrt(2.0)
+    d135 = (gray[1:, 1:] - gray[:-1, :-1]) / np.sqrt(2.0)
+    noise = 2.0 * sigma * sigma
+    e = [max(float(np.mean(d * d)) - noise, 1e-9) for d in (d0, d45, d90, d135)]
+    return np.array(e, dtype=np.float32)
+
+
+def burst_motion(energy: FloatArray, reference: FloatArray) -> tuple[float, float]:
+    """Directional blur of one frame relative to a burst reference (median energies).
+
+    Returns (motion score in [0, 1], blur direction in degrees). Isotropic defocus lowers
+    all four ratios together and scores ~0; motion blur lowers one direction only.
+    """
+    ratio = np.asarray(energy, dtype=np.float64) / np.maximum(
+        np.asarray(reference, dtype=np.float64), 1e-12
+    )
+    hi = float(ratio.max())
+    if hi <= 0:
+        return 0.0, 0.0
+    i = int(np.argmin(ratio))
+    aniso = 1.0 - float(ratio[i]) / hi
+    return float(np.clip((aniso - 0.3) / 0.35, 0.0, 1.0)), float((0, 45, 90, 135)[i])
+
+
+def single_frame_motion(f: Mapping[str, float]) -> float:
+    """Absolute (no burst reference) motion-blur score from structure-tensor coherence.
+
+    Used for singles and tiny bursts; with three or more frames the burst-relative
+    directional-energy score (`burst_motion`) is far more reliable because it cancels
+    the scene's own edge orientations.
+    """
+    return float(np.clip((f["motion_anisotropy"] - 0.35) / 0.25, 0.0, 1.0))
+
+
+def subject_region(smap: FloatArray, shape: tuple[int, int]) -> tuple[slice, slice]:
+    """Pixel bounding box of the tiles holding the top 30 % of subject mass."""
+    gh, gw = smap.shape
+    h, w = shape
+    thr = np.quantile(smap, 0.7)
+    ys, xs = np.nonzero(smap >= thr)
+    if ys.size == 0:
+        return slice(0, h), slice(0, w)
+    th, tw = h / gh, w / gw
+    y0, y1 = int(int(np.min(ys)) * th), int((int(np.max(ys)) + 1) * th)
+    x0, x1 = int(int(np.min(xs)) * tw), int((int(np.max(xs)) + 1) * tw)
+    # Keep at least a 128 px window so the spectrum has resolution.
+    cy, cx = (y0 + y1) // 2, (x0 + x1) // 2
+    hh, hw = max(64, (y1 - y0) // 2), max(64, (x1 - x0) // 2)
+    return slice(max(0, cy - hh), min(h, cy + hh)), slice(max(0, cx - hw), min(w, cx + hw))
+
+
+# --------------------------------------------------------------------------- composition
+
+
+def face_composition(
+    faces: list[tuple[tuple[float, float, float, float], float]],
+) -> tuple[float, bool]:
+    """Rule-of-thirds score anchored on people.
+
+    `faces` holds (normalised face box, normalised eye-line y) per person. Scores the
+    eye line against the upper third, the group's horizontal placement (centre or a
+    vertical third), headroom above the highest head, and penalises faces cut by the
+    frame edge. Returns (score in [0, 1], any_face_cropped).
+    """
+    if not faces:
+        return 0.0, False
+    areas = np.array([b[2] * b[3] for b, _ in faces])
+    wts = areas / max(float(areas.sum()), 1e-12)
+    eye_y = float(sum(w * e for w, (_, e) in zip(wts, faces, strict=True)))
+    gx = float(sum(w * (b[0] + b[2] / 2) for w, (b, _) in zip(wts, faces, strict=True)))
+    vertical = float(np.exp(-(((eye_y - 1 / 3) / 0.08) ** 2)))
+    centre = float(np.exp(-(((gx - 0.5) / 0.08) ** 2)))
+    third = float(np.exp(-((min(abs(gx - 1 / 3), abs(gx - 2 / 3)) / 0.06) ** 2)))
+    horizontal = max(centre, third)
+    # Hair and forehead sit ~25 % of a face height above the detected box.
+    head_top = min(b[1] - 0.25 * b[3] for b, _ in faces)
+    if head_top < 0.03:
+        headroom = float(np.exp(-(((0.03 - head_top) / 0.04) ** 2)))
+    elif head_top > 0.30:
+        headroom = float(np.exp(-(((head_top - 0.30) / 0.10) ** 2)))
+    else:
+        headroom = 1.0
+    cropped = any(
+        b[0] < 0.004 or b[0] + b[2] > 0.996 or b[1] < 0.004 or b[1] + b[3] > 0.996 for b, _ in faces
+    )
+    score = 0.4 * vertical + 0.3 * horizontal + 0.3 * headroom
+    if cropped:
+        score *= 0.55
+    return float(np.clip(score, 0.0, 1.0)), cropped
+
+
 # --------------------------------------------------------------------------- analysis
 
 
@@ -249,6 +420,9 @@ def analyze(rgb_in: ByteArray | FloatArray, cells: int = GRID_CELLS) -> QualityR
     disc = np.sqrt((jxx - jyy) ** 2 + 4 * jxy * jxy)
     anisotropy = float(disc / trace) if trace > 1e-12 else 0.0
     naive = float(np.log10(np.var(laplacian(gray)) + 1e-9))
+    ry, rx = subject_region(smap, (h, w))
+    spectral, angle = motion_blur_estimate(gray[ry, rx])
+    genergy = directional_energy(gray, sigma)
 
     # ---- exposure
     rgb8 = rgb * 255.0
@@ -313,6 +487,13 @@ def analyze(rgb_in: ByteArray | FloatArray, cells: int = GRID_CELLS) -> QualityR
         "subject_isolation": subj - background,
         "bokeh_fraction": bokeh,
         "motion_anisotropy": anisotropy,
+        "motion_blur": single_frame_motion({"motion_anisotropy": anisotropy}),
+        "motion_angle": angle,
+        "spectral_anisotropy": spectral,
+        "grad_e0": float(genergy[0]),
+        "grad_e45": float(genergy[1]),
+        "grad_e90": float(genergy[2]),
+        "grad_e135": float(genergy[3]),
         "naive_laplacian": naive,
         "noise_sigma": sigma,
         "mean_luma": float(gray.mean()),
@@ -350,11 +531,15 @@ def _sigmoid(x: float) -> float:
 
 
 def score_features(
-    f: Mapping[str, float], weights: Mapping[str, float] | None = None
+    f: Mapping[str, float], weights: Mapping[str, float] | None = None, motion: float | None = None
 ) -> dict[str, float]:
-    """Map raw features to 0-1 sub-scores and a weighted technical score."""
+    """Map raw features to 0-1 sub-scores and a weighted technical score.
+
+    `motion` overrides the single-frame motion estimate (the selector passes the
+    burst-relative score).
+    """
     wts = dict(DEFAULT_WEIGHTS if weights is None else weights)
-    motion_pen = float(np.clip((f["motion_anisotropy"] - 0.35) / 0.25, 0.0, 1.0))
+    motion_pen = single_frame_motion(f) if motion is None else float(motion)
     sharp = _sigmoid((f["subject_sharpness"] - SHARP_CENTER) / SHARP_SCALE) * (
         1.0 - 0.6 * motion_pen
     )

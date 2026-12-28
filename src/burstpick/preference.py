@@ -23,6 +23,21 @@ from numpy.typing import NDArray
 
 from .quality import FEATURE_NAMES
 
+# Diagnostics that are either circular (an angle), redundant or only meaningful relative to
+# a burst; they would add noise to a small personal model.
+EXCLUDED = frozenset(
+    {
+        "motion_angle",
+        "motion_blur",
+        "spectral_anisotropy",
+        "grad_e0",
+        "grad_e45",
+        "grad_e90",
+        "grad_e135",
+    }
+)
+BASE_FEATURES: tuple[str, ...] = tuple(n for n in FEATURE_NAMES if n not in EXCLUDED)
+
 MODEL_FORMAT = "burstpick-preference/1"
 F64 = NDArray[np.float64]
 
@@ -52,7 +67,20 @@ PHRASES: dict[str, tuple[str, str]] = {
     "saturation": ("saturated colour", "desaturated colour"),
     "warmth": ("warmer tones", "cooler tones"),
     "aesthetic": ("frames CLIP calls beautiful", "frames CLIP finds plain"),
+    "eyes_open_min": ("everyone's eyes wide open", "relaxed, narrower eyes"),
+    "eyes_open_mean": ("open, bright eyes", "softer, narrower eyes"),
+    "expression_mean": ("natural expressions", "candid, unposed expressions"),
+    "expression_min": ("nobody caught mid-expression", "candid mid-expression moments"),
+    "smile_mean": ("big smiles", "neutral faces"),
+    "mouth_open_max": ("open-mouthed laughs", "closed-mouth expressions"),
+    "yaw_max": ("faces in profile", "faces toward the camera"),
+    "face_composition": ("faces on the thirds lines", "unconventional face placement"),
+    "face_sharpness_mean": ("tack-sharp faces", "softer faces"),
 }
+PEOPLE_PREF_FEATURES = (
+    "eyes_open_min", "eyes_open_mean", "expression_mean", "expression_min", "smile_mean",
+    "mouth_open_max", "yaw_max", "face_composition", "face_sharpness_mean",
+)  # fmt: skip
 
 
 @dataclass
@@ -296,8 +324,10 @@ def train(
     if keeps == 0 or keeps == len(frames):
         raise ValueError("need both kept and rejected frames to learn a preference")
     if feature_names is None:
-        extra = sorted(set.intersection(*(set(f.features) for f in frames)) - set(FEATURE_NAMES))
-        feature_names = [*FEATURE_NAMES, *[e for e in extra if e in PHRASES]]
+        common = set.intersection(*(set(f.features) for f in frames))
+        people = [n for n in PEOPLE_PREF_FEATURES if n in common]
+        extra = sorted(common - set(FEATURE_NAMES) - set(PEOPLE_PREF_FEATURES))
+        feature_names = [*BASE_FEATURES, *people, *[e for e in extra if e in PHRASES]]
     names = list(feature_names)
 
     k = max(2, min(folds, len(frames) // 2))

@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from burstpick import preference as P
-from burstpick.quality import FEATURE_NAMES
+from burstpick.preference import BASE_FEATURES as FEATURE_NAMES
 
 
 def _frames(rng: np.random.Generator, n_bursts: int = 30, per: int = 4) -> list[P.LabeledFrame]:
