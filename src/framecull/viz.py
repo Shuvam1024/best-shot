@@ -278,7 +278,7 @@ def fig_bokeh_vs_naive(focus: dict[str, Any], path: Path) -> Path:
             color=GOOD if ok else BAD, fontsize=9.5, linespacing=1.5,
         )  # fmt: skip
     ax = fig.add_subplot(gs[:, 2])
-    labels = [*FOCUS_FLAWS, "burst top-1"]
+    labels = [*FOCUS_FLAWS, "top-1"]
     naive = [focus["pairwise_accuracy"]["naive"][f] for f in FOCUS_FLAWS] + [
         focus["top1_accuracy"]["naive"]
     ]
@@ -290,8 +290,8 @@ def fig_bokeh_vs_naive(focus: dict[str, Any], path: Path) -> Path:
     b2 = ax.bar(x + 0.2, ours, 0.36, color=ACCENT, label="framecull bokeh-aware")
     for bars in (b1, b2):
         for b in bars:
-            ax.text(b.get_x() + b.get_width() / 2, b.get_height() + 0.015, f"{b.get_height():.0%}",
-                    ha="center", fontsize=8, color=FG)  # fmt: skip
+            ax.text(b.get_x() + b.get_width() / 2, b.get_height() + 0.015, f"{b.get_height() * 100:.0f}",
+                    ha="center", fontsize=7, color=FG)  # fmt: skip
     ax.set_xticks(
         x, [lab.replace("_", "\n") if lab != "deep_soft" else "uniformly\nsoft" for lab in labels]
     )
