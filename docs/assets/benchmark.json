@@ -1,0 +1,70 @@
+{
+  "machine": {
+    "python": "3.12.14",
+    "system": "Linux",
+    "machine": "x86_64"
+  },
+  "focus": {
+    "scenes": 24,
+    "pairwise_accuracy": {
+      "naive": {
+        "soft": 1.0,
+        "motion": 1.0,
+        "misfocus": 0.0,
+        "deep_soft": 1.0
+      },
+      "framecull": {
+        "soft": 1.0,
+        "motion": 1.0,
+        "misfocus": 1.0,
+        "deep_soft": 1.0
+      }
+    },
+    "top1_accuracy": {
+      "naive": 0.0,
+      "framecull": 1.0
+    }
+  },
+  "culling": {
+    "images": 54,
+    "bursts": 10,
+    "cluster_ari": 1.0,
+    "hero_top1": 1.0,
+    "naive_hero_top1": 0.3,
+    "cold_seconds": 1.134085571000469,
+    "warm_seconds": 0.02886078799929237,
+    "single_thread_seconds": 4.994041382000432,
+    "cold_images_per_s": 47.61545458369796,
+    "warm_images_per_s": 1871.0507835518563,
+    "single_thread_images_per_s": 10.812885971395286,
+    "workers": 8,
+    "reasons": {
+      "burst_runner_up": 41,
+      "soft_subject": 15,
+      "underexposed": 8,
+      "clipped_highlights": 7,
+      "overexposed": 7,
+      "motion_blur": 6,
+      "flat_contrast": 6,
+      "softer_than_burst": 6,
+      "misfocus": 1,
+      "near_duplicate": 1
+    }
+  },
+  "video": {
+    "resolution": "1280x720",
+    "duration_s": 12.0,
+    "decoded_frames": 48,
+    "candidates": 12,
+    "shots": 4,
+    "hero_stills": 4,
+    "timings_s": {
+      "decode": 0.3252037480015133,
+      "analyze": 0.19410471900118864,
+      "embed": 6.021000444889069e-06,
+      "cluster": 0.00026341600096202455,
+      "select": 0.00032303699845215306,
+      "total": 0.520011788001284
+    }
+  }
+}
