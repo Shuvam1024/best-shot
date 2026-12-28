@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from framecull import xmp
+from burstpick import xmp
 
 FOREIGN = """<?xpacket begin="\ufeff" id="W5M0MpCehiHzreSzNTczkc9d"?>
 <x:xmpmeta xmlns:x="adobe:ns:meta/">
@@ -17,7 +17,7 @@ FOREIGN = """<?xpacket begin="\ufeff" id="W5M0MpCehiHzreSzNTczkc9d"?>
     xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
     crs:Exposure2012="+0.35">
    <xmp:Rating>2</xmp:Rating>
-   <dc:subject><rdf:Bag><rdf:li>family</rdf:li><rdf:li>framecull:reject</rdf:li></rdf:Bag></dc:subject>
+   <dc:subject><rdf:Bag><rdf:li>family</rdf:li><rdf:li>burstpick:reject</rdf:li></rdf:Bag></dc:subject>
   </rdf:Description>
  </rdf:RDF>
 </x:xmpmeta>
@@ -41,7 +41,7 @@ def test_new_sidecar_is_valid_rdf_with_all_fields() -> None:
     assert desc.get(f"{{{xmp.NS['xmp']}}}Rating") == "5"
     assert desc.get(f"{{{xmp.NS['xmp']}}}Label") == "Green"
     subjects = [li.text for li in desc.iter(f"{{{xmp.NS['rdf']}}}li")]
-    assert "framecull:hero" in subjects and "framecull|burst-03" in subjects
+    assert "burstpick:hero" in subjects and "burstpick|burst-03" in subjects
     assert "2" in subjects  # darktable green colour label
 
 
@@ -57,7 +57,7 @@ def test_merge_preserves_foreign_content_and_user_keywords() -> None:
     subj = desc.find(f"{{{xmp.NS['dc']}}}subject")
     assert subj is not None
     items = [li.text for li in subj.iter(f"{{{xmp.NS['rdf']}}}li")]
-    assert items == ["family", "framecull:pick"]  # old framecull tag replaced, user tag kept
+    assert items == ["family", "burstpick:pick"]  # old burstpick tag replaced, user tag kept
 
 
 def test_rerender_is_idempotent() -> None:
@@ -96,9 +96,9 @@ def test_write_create_update_backup_and_dry_run(tmp_path: Path) -> None:
     assert xmp.read_xmp(upd.backup).rating == 5
     data = xmp.read_xmp(upd.sidecar)
     assert (data.rating, data.label) == (1, "Red")
-    assert data.subjects == ("framecull:reject",)
+    assert data.subjects == ("burstpick:reject",)
     assert hashlib.sha256(img.read_bytes()).hexdigest() == digest  # original untouched
-    assert not list(tmp_path.glob(".framecull-*"))  # no temp files left behind
+    assert not list(tmp_path.glob(".burstpick-*"))  # no temp files left behind
 
 
 def test_read_fields_and_foreign_rating(tmp_path: Path) -> None:
@@ -112,7 +112,7 @@ def test_read_fields_and_foreign_rating(tmp_path: Path) -> None:
 
 def test_bare_rdf_root_is_accepted() -> None:
     bare = FOREIGN.split('<x:xmpmeta xmlns:x="adobe:ns:meta/">', 1)[1].split("</x:xmpmeta>")[0]
-    assert "framecull:hero" in xmp.render(xmp.XmpUpdate(tags=["hero"]), bare)
+    assert "burstpick:hero" in xmp.render(xmp.XmpUpdate(tags=["hero"]), bare)
 
 
 def test_validation() -> None:

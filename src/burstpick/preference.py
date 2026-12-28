@@ -23,7 +23,7 @@ from numpy.typing import NDArray
 
 from .quality import FEATURE_NAMES
 
-MODEL_FORMAT = "framecull-preference/1"
+MODEL_FORMAT = "burstpick-preference/1"
 F64 = NDArray[np.float64]
 
 # How each feature reads in a sentence: (high values, low values).
@@ -119,7 +119,7 @@ class PreferenceModel:
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> PreferenceModel:
         if data.get("format") != MODEL_FORMAT:
-            raise ValueError(f"not a framecull preference model (format={data.get('format')!r})")
+            raise ValueError(f"not a burstpick preference model (format={data.get('format')!r})")
         n = len(data["feature_names"])
         if not (len(data["mean"]) == len(data["scale"]) == len(data["weights"]) == n):
             raise ValueError("corrupt preference model: vector lengths differ")

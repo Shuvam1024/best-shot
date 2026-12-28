@@ -195,7 +195,7 @@ def _require(module: str, extra: str) -> Any:
         return __import__(module)
     except ImportError as exc:
         raise BackendUnavailable(
-            f"{module} is not installed; install with: pip install 'framecull[{extra}]'"
+            f"{module} is not installed; install with: pip install 'burstpick[{extra}]'"
         ) from exc
 
 

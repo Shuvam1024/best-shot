@@ -1,4 +1,4 @@
-"""framecull: local-first photo burst culling and video hero-frame extraction."""
+"""burstpick: local-first photo burst culling and video hero-frame extraction."""
 
 __version__ = "0.1.0"
 

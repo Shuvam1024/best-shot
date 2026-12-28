@@ -3,7 +3,7 @@ requires = ["hatchling>=1.21"]
 build-backend = "hatchling.build"
 
 [project]
-name = "framecull"
+name = "burstpick"
 version = "0.1.0"
 description = "Local-first AI photo burst culling and video hero-frame extraction: bokeh-aware focus physics, burst clustering, personal preference learning, MMR selection, XMP sidecars and a darkroom HTML contact sheet."
 readme = "README.md"
@@ -35,14 +35,14 @@ opencv = ["opencv-python-headless>=4.8"]
 dev = ["pytest>=8", "ruff>=0.5", "mypy>=1.10", "matplotlib>=3.8"]
 
 [project.scripts]
-framecull = "framecull.cli:main"
+burstpick = "burstpick.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/Shuvam1024/framecull"
-Issues = "https://github.com/Shuvam1024/framecull/issues"
+Homepage = "https://github.com/Shuvam1024/burstpick"
+Issues = "https://github.com/Shuvam1024/burstpick/issues"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/framecull"]
+packages = ["src/burstpick"]
 
 [tool.ruff]
 line-length = 100

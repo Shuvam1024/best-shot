@@ -4,16 +4,16 @@ from pathlib import Path
 
 import pytest
 
-from framecull import synth, viz
-from framecull.pipeline import CullConfig, cull_photos
+from burstpick import synth, viz
+from burstpick.pipeline import CullConfig, cull_photos
 
 pytest.importorskip("matplotlib")
 
 
 def test_focus_benchmark_shows_naive_failure() -> None:
     res = viz.focus_benchmark(n_scenes=2, size=(384, 256))
-    assert res["top1_accuracy"]["framecull"] == 1.0
-    assert res["pairwise_accuracy"]["framecull"]["misfocus"] == 1.0
+    assert res["top1_accuracy"]["burstpick"] == 1.0
+    assert res["pairwise_accuracy"]["burstpick"]["misfocus"] == 1.0
     assert res["pairwise_accuracy"]["naive"]["misfocus"] < 1.0
     assert len(res["rows"]) == 2 * 5
 

@@ -7,8 +7,8 @@ import itertools
 import numpy as np
 import pytest
 
-from framecull import quality, synth
-from framecull.imageops import disk_kernel, fft_convolve, motion_kernel, to_float, to_uint8
+from burstpick import quality, synth
+from burstpick.imageops import disk_kernel, fft_convolve, motion_kernel, to_float, to_uint8
 
 PORTRAIT = synth.SceneSpec(seed=21, kind="portrait", width=576, height=384, subject_x=2 / 3)
 FLOWER = synth.SceneSpec(seed=8, kind="flower", width=576, height=384, subject_x=1 / 3)

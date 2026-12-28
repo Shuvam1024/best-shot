@@ -1,7 +1,7 @@
 """Self-contained darkroom contact sheet (one HTML file, no network access).
 
 Thumbnails and focus heatmaps are embedded as data URIs. The page supports keyboard
-culling and exports a picks.json that "framecull train-prefs" consumes, which closes the
+culling and exports a picks.json that "burstpick train-prefs" consumes, which closes the
 loop between the photographer's own choices and the preference model.
 """
 
@@ -87,9 +87,9 @@ def build_gallery(result: CullResult, title: str | None = None) -> str:
     }
     payload = json.dumps(data, separators=(",", ":")).replace("</", "<\\/")
     template = (
-        resources.files("framecull").joinpath("assets/gallery.html").read_text(encoding="utf-8")
+        resources.files("burstpick").joinpath("assets/gallery.html").read_text(encoding="utf-8")
     )
-    name = title or f"framecull · {Path(result.source).name}"
+    name = title or f"burstpick · {Path(result.source).name}"
     safe_title = name.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     return template.replace("__TITLE__", safe_title).replace("__DATA__", payload)
 

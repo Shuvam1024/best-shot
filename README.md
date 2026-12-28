@@ -1,10 +1,10 @@
-# framecull
+# burstpick
 
 **Cull a shoot in seconds. Keep the frame where the eyes are sharp, not the one where the leaves are.**
 
-framecull is a local, explainable AI culling tool for photographers and videographers. Point it at a card dump and it groups bursts and near-duplicates, scores every frame for *subject* sharpness, exposure, composition and colour, picks the hero of each burst, says why every other frame lost, and writes the verdicts straight into Lightroom / darktable sidecars. Point it at a video and it splits shots, finds the sharpest well-exposed moment in each and exports full-resolution stills. Correct it a few times and it learns your taste.
+burstpick is a local, explainable AI culling tool for photographers and videographers. Point it at a card dump and it groups bursts and near-duplicates, scores every frame for *subject* sharpness, exposure, composition and colour, picks the hero of each burst, says why every other frame lost, and writes the verdicts straight into Lightroom / darktable sidecars. Point it at a video and it splits shots, finds the sharpest well-exposed moment in each and exports full-resolution stills. Correct it a few times and it learns your taste.
 
-[![CI](https://github.com/Shuvam1024/framecull/actions/workflows/ci.yml/badge.svg)](https://github.com/Shuvam1024/framecull/actions/workflows/ci.yml)
+[![CI](https://github.com/Shuvam1024/burstpick/actions/workflows/ci.yml/badge.svg)](https://github.com/Shuvam1024/burstpick/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12-blue)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 
@@ -12,9 +12,9 @@ framecull is a local, explainable AI culling tool for photographers and videogra
 
 ## Why another culling tool?
 
-Most "blur detectors" compute one global number, usually the variance of the Laplacian. That number is **wrong in exactly the photos people care about**: a portrait at f/1.8 has a creamy background and a small sharp face, so it scores *lower* than the frame where the autofocus grabbed the foliage behind the subject. framecull measures sharpness where the subject is, with a focus model that knows the difference between detail, bokeh and noise.
+Most "blur detectors" compute one global number, usually the variance of the Laplacian. That number is **wrong in exactly the photos people care about**: a portrait at f/1.8 has a creamy background and a small sharp face, so it scores *lower* than the frame where the autofocus grabbed the foliage behind the subject. burstpick measures sharpness where the subject is, with a focus model that knows the difference between detail, bokeh and noise.
 
-| | naive Laplacian | framecull |
+| | naive Laplacian | burstpick |
 |---|---|---|
 | In-focus frame beats a back-focused one (24 scenes) | **0%** | **100%** |
 | Picks the true hero of a burst (54 frames, 10 bursts) | 30% | **100%** |
@@ -22,7 +22,7 @@ Most "blur detectors" compute one global number, usually the variance of the Lap
 | Analysis speed, 768x512, 8 threads | | ~45 img/s |
 | Re-cull from cache | | ~1,800 img/s (about 40x) |
 
-Reproduce with `framecull benchmark` (numbers from `docs/assets/benchmark.json`; synthetic ground truth, see [Benchmarks](#benchmarks)).
+Reproduce with `burstpick benchmark` (numbers from `docs/assets/benchmark.json`; synthetic ground truth, see [Benchmarks](#benchmarks)).
 
 ![Bokeh-aware sharpness vs naive Laplacian](docs/assets/bokeh_vs_naive_sharpness.png)
 
@@ -33,25 +33,25 @@ Reproduce with `framecull benchmark` (numbers from `docs/assets/benchmark.json`;
 - **Burst and near-duplicate clustering.** Capture-time windows plus pluggable embeddings and dHash, union-find, then an average-linkage split so a reframed shot in the same second becomes its own group.
 - **Explainable decisions.** Each frame gets pick / maybe / reject, a 1-5 star rating, a colour label and reasons like `misfocus`, `motion_blur`, `clipped_highlights` or `softer_than_burst`.
 - **Portfolio selection with MMR** (maximal marginal relevance), so your top 12 are great *and* different, not 12 versions of the same pose.
-- **Learns your taste.** Correct a few picks in the gallery, export `picks.json`, and `framecull train-prefs` fits an L2 logistic model on pointwise labels plus within-burst pairwise (Bradley-Terry) comparisons, with grouped cross-validation, and tells you in plain words what it learned ("You favor protected highlights").
+- **Learns your taste.** Correct a few picks in the gallery, export `picks.json`, and `burstpick train-prefs` fits an L2 logistic model on pointwise labels plus within-burst pairwise (Bradley-Terry) comparisons, with grouped cross-validation, and tells you in plain words what it learned ("You favor protected highlights").
 - **Non-destructive XMP sidecars** for Lightroom Classic and darktable: rating, colour label, keywords and hierarchical subjects, merged into existing sidecars (your edits are kept), written atomically with a `.xmp.bak` backup and a `--dry-run` mode.
 - **Video hero frames.** ffmpeg decode, histogram shot detection, adaptive sampling, the same quality model per shot, and full-resolution JPEG stills.
 - **Darkroom contact sheet.** One self-contained HTML file: keyboard culling (P / X / U, 0-5, arrows), focus-heatmap overlay, side-by-side compare, filters, and picks export. No server.
 - **Fast and cached.** Pure NumPy + Pillow core, threaded analysis, and a content-addressed SQLite cache (WAL, no pickle) so re-culls with new settings are nearly instant.
 - **Pluggable embeddings.** A fast spectral/colour-layout embedding by default; torchvision (ResNet-18, MobileNetV3, ConvNeXt-Tiny) or OpenCLIP when installed, including a CLIP zero-shot aesthetic score.
 
-![framecull gallery](docs/assets/gallery_screenshot.png)
+![burstpick gallery](docs/assets/gallery_screenshot.png)
 
 ## Quickstart
 
 ~~~bash
-git clone https://github.com/Shuvam1024/framecull.git
-cd framecull
+git clone https://github.com/Shuvam1024/burstpick.git
+cd burstpick
 python -m pip install -e .
 
 # synthesise a realistic shoot + video with ground truth, cull it, learn preferences
-framecull demo -o framecull-demo
-open framecull-demo/gallery.html     # press ? for shortcuts
+burstpick demo -o burstpick-demo
+open burstpick-demo/gallery.html     # press ? for shortcuts
 ~~~
 
 Requires Python 3.11+. ffmpeg is needed only for video.
@@ -60,28 +60,28 @@ Requires Python 3.11+. ffmpeg is needed only for video.
 
 ~~~bash
 # Cull a folder (recursive) and open the contact sheet
-framecull cull ~/Pictures/2026-12-20-wedding -o cull-out
+burstpick cull ~/Pictures/2026-12-20-wedding -o cull-out
 
 # Write ratings and labels next to the photos (preview first)
-framecull cull ~/Pictures/shoot --xmp --dry-run
-framecull cull ~/Pictures/shoot --xmp --xmp-style lightroom
+burstpick cull ~/Pictures/shoot --xmp --dry-run
+burstpick cull ~/Pictures/shoot --xmp --xmp-style lightroom
 
 # A tighter, more diverse portfolio
-framecull cull ~/Pictures/shoot --top 20 --diversity 0.5
+burstpick cull ~/Pictures/shoot --top 20 --diversity 0.5
 
 # Hero stills from a video, one per shot
-framecull video clip.mp4 -o clip-out --fps 4
+burstpick video clip.mp4 -o clip-out --fps 4
 
 # Teach it your taste: fix picks in the gallery, press E to export picks.json, then
-framecull train-prefs picks.json -o prefs.json
-framecull cull ~/Pictures/next-shoot --prefs prefs.json --prefs-weight 0.5
+burstpick train-prefs picks.json -o prefs.json
+burstpick cull ~/Pictures/next-shoot --prefs prefs.json --prefs-weight 0.5
 
 # Use a neural embedding for grouping (optional extras)
-framecull cull ~/Pictures/shoot --embedding clip:ViT-B-32 --clip-aesthetic
+burstpick cull ~/Pictures/shoot --embedding clip:ViT-B-32 --clip-aesthetic
 
 # Reproduce the benchmark and figures; inspect the cache
-framecull benchmark -o docs/assets
-framecull cache info
+burstpick benchmark -o docs/assets
+burstpick cache info
 ~~~
 
 Every run writes `report.json` (all scores, features, groups and reasons) and `gallery.html`. `--json` prints the report to stdout for scripting.
@@ -90,7 +90,7 @@ Every run writes `report.json` (all scores, features, groups and reasons) and `g
 
 - **darktable** reads `IMG_0001.jpg.xmp` (the default `--xmp-style darktable`): stars, colour labels and tags appear after re-import or "read sidecar files".
 - **Lightroom Classic** reads `IMG_0001.xmp` sidecars for **RAW** files. Shoot RAW+JPEG, cull the JPEGs with `--xmp-style lightroom`, and the sidecar lands under the RAW's basename; then use *Metadata > Read Metadata from Files*. For JPEG-only shoots Lightroom keeps metadata inside the file, so use the gallery's `picks.json` instead.
-- Existing sidecars are merged: only framecull's own keywords are replaced, everything else (develop settings, your own tags) is kept.
+- Existing sidecars are merged: only burstpick's own keywords are replaced, everything else (develop settings, your own tags) is kept.
 
 ### Optional extras
 
@@ -128,7 +128,7 @@ The full design, including the focus physics, cache schema, trade-offs and perfo
 
 ## Benchmarks
 
-Real culling datasets with per-frame ground truth are rare and not redistributable, so framecull ships a **synthetic optical shoot generator** (`framecull.synth`): layered scenes (portraits, macro, landscapes) rendered with physically motivated disk-kernel defocus, motion blur, sensor noise, exposure errors and misfocus, with ground truth for every frame and a multi-shot video with whip pans. The benchmark runs the whole pipeline on it:
+Real culling datasets with per-frame ground truth are rare and not redistributable, so burstpick ships a **synthetic optical shoot generator** (`burstpick.synth`): layered scenes (portraits, macro, landscapes) rendered with physically motivated disk-kernel defocus, motion blur, sensor noise, exposure errors and misfocus, with ground truth for every frame and a multi-shot video with whip pans. The benchmark runs the whole pipeline on it:
 
 ![Throughput and cache benchmark](docs/assets/throughput_and_cache_benchmark.png)
 

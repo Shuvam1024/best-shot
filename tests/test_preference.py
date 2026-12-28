@@ -6,8 +6,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from framecull import preference as P
-from framecull.quality import FEATURE_NAMES
+from burstpick import preference as P
+from burstpick.quality import FEATURE_NAMES
 
 
 def _frames(rng: np.random.Generator, n_bursts: int = 30, per: int = 4) -> list[P.LabeledFrame]:

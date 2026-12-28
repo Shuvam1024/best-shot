@@ -1,9 +1,9 @@
 """Non-destructive XMP sidecars for Lightroom, darktable and friends.
 
 Writes xmp:Rating, xmp:Label, dc:subject keywords, lr:hierarchicalSubject and
-darktable:colorlabels, plus framecull's own scores in a private namespace. Existing
+darktable:colorlabels, plus burstpick's own scores in a private namespace. Existing
 sidecars are merged rather than replaced: foreign properties and the photographer's own
-keywords survive, earlier framecull tags are swapped out (so re-culling is idempotent),
+keywords survive, earlier burstpick tags are swapped out (so re-culling is idempotent),
 the previous file is copied to *.xmp.bak first, and every write is atomic.
 """
 
@@ -25,13 +25,13 @@ NS = {
     "dc": "http://purl.org/dc/elements/1.1/",
     "lr": "http://ns.adobe.com/lightroom/1.0/",
     "darktable": "http://darktable.sf.net/",
-    "framecull": "https://github.com/Shuvam1024/framecull/ns/1.0/",
+    "burstpick": "https://github.com/Shuvam1024/burstpick/ns/1.0/",
 }
 for _prefix, _uri in NS.items():
     ET.register_namespace(_prefix, _uri)
 
-TAG_PREFIX = "framecull:"
-HIER_PREFIX = "framecull|"
+TAG_PREFIX = "burstpick:"
+HIER_PREFIX = "burstpick|"
 # darktable colour label ids
 DT_COLORS = {"Red": 0, "Yellow": 1, "Green": 2, "Blue": 3, "Purple": 4}
 SidecarStyle = Literal["darktable", "lightroom"]
@@ -80,7 +80,7 @@ def sidecar_path(image: Path, style: SidecarStyle = "darktable") -> Path:
 
 
 def _empty_document() -> ET.Element:
-    root = ET.Element(_q("x", "xmpmeta"), {_q("x", "xmptk"): "framecull"})
+    root = ET.Element(_q("x", "xmpmeta"), {_q("x", "xmptk"): "burstpick"})
     rdf = ET.SubElement(root, _q("rdf", "RDF"))
     ET.SubElement(rdf, _q("rdf", "Description"), {_q("rdf", "about"): ""})
     return root
@@ -151,7 +151,7 @@ def apply_update(root: ET.Element, update: XmpUpdate) -> None:
     hier = [HIER_PREFIX + t[len(TAG_PREFIX) :] for t in tags]
     _replace_items(_container(desc, "lr", "hierarchicalSubject", "Bag"), [], HIER_PREFIX, hier)
     for key, value in update.fields.items():
-        desc.set(_q("framecull", key), value)
+        desc.set(_q("burstpick", key), value)
 
 
 def serialize(root: ET.Element) -> str:
@@ -184,7 +184,7 @@ def read_xmp(path: Path) -> XmpData:
     subj = desc.find(_q("dc", "subject"))
     subjects = tuple(li.text or "" for li in subj.iter(_q("rdf", "li"))) if subj is not None else ()
     fields = {
-        k.split("}", 1)[1]: v for k, v in desc.attrib.items() if k.startswith("{" + NS["framecull"])
+        k.split("}", 1)[1]: v for k, v in desc.attrib.items() if k.startswith("{" + NS["burstpick"])
     }
     return XmpData(
         rating=int(float(rating)) if rating not in (None, "") else None,
@@ -195,7 +195,7 @@ def read_xmp(path: Path) -> XmpData:
 
 
 def _atomic_write(path: Path, text: str) -> None:
-    fd, tmp = tempfile.mkstemp(prefix=".framecull-", suffix=".xmp", dir=path.parent)
+    fd, tmp = tempfile.mkstemp(prefix=".burstpick-", suffix=".xmp", dir=path.parent)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(text)

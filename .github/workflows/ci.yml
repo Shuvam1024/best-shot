@@ -53,12 +53,12 @@ jobs:
         run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends ffmpeg
       - run: python -m pip install -e .
       - name: Synthesise a shoot and a video, cull both
-        run: framecull demo -o demo --bursts 6
+        run: burstpick demo -o demo --bursts 6
       - name: Re-cull from cache
-        run: framecull cull demo/shoot -o demo/recull --cache demo/cache.sqlite --xmp --dry-run
+        run: burstpick cull demo/shoot -o demo/recull --cache demo/cache.sqlite --xmp --dry-run
       - uses: actions/upload-artifact@v5
         with:
-          name: framecull-demo-gallery
+          name: burstpick-demo-gallery
           path: |
             demo/gallery.html
             demo/video.html

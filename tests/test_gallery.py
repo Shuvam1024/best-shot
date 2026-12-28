@@ -9,8 +9,8 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from framecull import gallery, synth
-from framecull import pipeline as PL
+from burstpick import gallery, synth
+from burstpick import pipeline as PL
 
 END_TAG = "<" + "/script>"
 
@@ -69,7 +69,7 @@ def test_keyboard_shortcuts_are_wired(result: PL.CullResult) -> None:
         'k === "h"',
         'k === "c"',
         "exportPicks",
-        "framecull-picks/1",
+        "burstpick-picks/1",
     ):
         assert key in html
 

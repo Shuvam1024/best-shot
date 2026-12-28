@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from framecull import synth
-from framecull.cli import main
+from burstpick import synth
+from burstpick.cli import main
 from tests.conftest import requires_ffmpeg
 
 
@@ -27,7 +27,7 @@ def test_version(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as exc:
         main(["--version"])
     assert exc.value.code == 0
-    assert "framecull" in capsys.readouterr().out
+    assert "burstpick" in capsys.readouterr().out
 
 
 def test_cull_writes_report_gallery_and_summary(
@@ -50,7 +50,7 @@ def test_cull_json_and_xmp_dry_run(
     code, stdout, _ = _run(["cull", str(shoot), "-o", str(tmp_path / "o"), "--no-cache", "--json", "--dry-run",
                             "--no-gallery", "--analysis-size", "420"], capsys)  # fmt: skip
     assert code == 0
-    assert json.loads(stdout)["tool"] == "framecull"
+    assert json.loads(stdout)["tool"] == "burstpick"
     assert not list(shoot.glob("*.xmp"))
     assert not (tmp_path / "o" / "gallery.html").exists()
 
@@ -87,7 +87,7 @@ def test_train_prefs_from_exported_picks(
     )
     report = json.loads((out / "report.json").read_text())
     truth = {f["file"]: f for f in json.loads((shoot / "labels.json").read_text())}
-    picks = {"format": "framecull-picks/1", "picks": [
+    picks = {"format": "burstpick-picks/1", "picks": [
         {"id": f["id"], "label": "pick" if truth[f["id"]]["is_best"] else "reject", "source": "user"}
         for f in report["frames"]
     ]}  # fmt: skip

@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from framecull import ingest
+from burstpick import ingest
 from tests.conftest import write_jpeg
 
 

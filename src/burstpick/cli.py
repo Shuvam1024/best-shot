@@ -59,8 +59,8 @@ def _add_common(p: argparse.ArgumentParser) -> None:
         "-o",
         "--out",
         type=Path,
-        default=Path("framecull-out"),
-        help="output folder (default: ./framecull-out)",
+        default=Path("burstpick-out"),
+        help="output folder (default: ./burstpick-out)",
     )
     p.add_argument(
         "--top", type=int, default=12, help="portfolio / storyboard size chosen by MMR (default 12)"
@@ -76,7 +76,7 @@ def _add_common(p: argparse.ArgumentParser) -> None:
     )
     p.add_argument("--min-score", type=float, default=0.45, help="minimum score for a pick")
     p.add_argument(
-        "--prefs", type=Path, help="personal preference model from 'framecull train-prefs'"
+        "--prefs", type=Path, help="personal preference model from 'burstpick train-prefs'"
     )
     p.add_argument(
         "--prefs-weight", type=float, default=0.5, help="blend weight of the personal model (0-1)"
@@ -135,7 +135,7 @@ def _summary(result: CullResult, paths: dict[str, Path], quiet: bool) -> None:
     c = result.counts()
     t = result.timings
     unit = "shots" if result.kind == "video" else "groups"
-    print(_c(f"framecull {__version__}", BOLD), _c(f"· {result.source}", DIM))
+    print(_c(f"burstpick {__version__}", BOLD), _c(f"· {result.source}", DIM))
     print(f"  {c['frames']} frames in {c['clusters']} {unit}   "
           f"{_c(str(c['pick']) + ' picks', GREEN)}  {_c(str(c['maybe']) + ' maybes', YELLOW)}  "
           f"{_c(str(c['reject']) + ' rejects', RED)}   {t['total']:.2f}s total")  # fmt: skip
@@ -223,7 +223,7 @@ def cmd_train(a: argparse.Namespace) -> int:
           f"(majority baseline {fmt(m['baseline_accuracy'])})")  # fmt: skip
     for line in model.explain(top=a.explain):
         print("  - " + line)
-    print(_c(f"  saved {a.out}; use it with: framecull cull <dir> --prefs {a.out}", DIM))
+    print(_c(f"  saved {a.out}; use it with: burstpick cull <dir> --prefs {a.out}", DIM))
     return 0
 
 
@@ -234,7 +234,7 @@ def cmd_demo(a: argparse.Namespace) -> int:
     out: Path = a.out
     out.mkdir(parents=True, exist_ok=True)
     t0 = time.perf_counter()
-    print(_c("framecull demo", BOLD), _c(f"· writing into {out}", DIM))
+    print(_c("burstpick demo", BOLD), _c(f"· writing into {out}", DIM))
     frames = synth.make_shoot(
         out / "shoot", n_bursts=a.bursts, frames_per_burst=5, n_singles=2, seed=a.seed
     )
@@ -327,10 +327,10 @@ def cmd_cache(a: argparse.Namespace) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        prog="framecull",
+        prog="burstpick",
         description="Local-first AI photo burst culling and video hero-frame extraction.",
     )
-    p.add_argument("--version", action="version", version=f"framecull {__version__}")
+    p.add_argument("--version", action="version", version=f"burstpick {__version__}")
     sub = p.add_subparsers(dest="command", required=True)
 
     c = sub.add_parser("cull", help="cull a folder of photos")
@@ -382,7 +382,7 @@ def build_parser() -> argparse.ArgumentParser:
     t.set_defaults(func=cmd_train)
 
     d = sub.add_parser("demo", help="synthesise a shoot and a video, then run everything")
-    d.add_argument("-o", "--out", type=Path, default=Path("framecull-demo"))
+    d.add_argument("-o", "--out", type=Path, default=Path("burstpick-demo"))
     d.add_argument("--bursts", type=int, default=8)
     d.add_argument("--seed", type=int, default=7)
     d.add_argument("--no-video", action="store_true")
@@ -414,7 +414,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         return int(args.func(args))
     except (IngestError, FileNotFoundError, ValueError, KeyError) as exc:
-        print(f"framecull: error: {exc}", file=sys.stderr)
+        print(f"burstpick: error: {exc}", file=sys.stderr)
         return 2
     except KeyboardInterrupt:  # pragma: no cover
         return 130

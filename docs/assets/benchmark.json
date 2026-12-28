@@ -13,7 +13,7 @@
         "misfocus": 0.0,
         "deep_soft": 1.0
       },
-      "framecull": {
+      "burstpick": {
         "soft": 1.0,
         "motion": 1.0,
         "misfocus": 1.0,
@@ -22,7 +22,7 @@
     },
     "top1_accuracy": {
       "naive": 0.0,
-      "framecull": 1.0
+      "burstpick": 1.0
     }
   },
   "culling": {
