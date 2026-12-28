@@ -240,7 +240,7 @@ def _find_eye(cues: FaceCues, c0: int, c1: int, limit: float = 0.62) -> _Eye:
         brow = r0 + (pa + pb) / 2
     a, b = max(0, a - 1), min(sub.shape[0], b + 1)
     band = sub[a:b]
-    cols = band.any(axis=0)
+    cols: NDArray[np.bool_] = np.asarray(band.any(axis=0), dtype=np.bool_)
     cruns = _runs(cols)
     if not cruns:
         cx = (c0 + c1) / 2
