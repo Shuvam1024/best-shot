@@ -5,13 +5,13 @@ build-backend = "hatchling.build"
 [project]
 name = "burstpick"
 version = "0.1.0"
-description = "Local-first AI photo burst culling and video hero-frame extraction: bokeh-aware focus physics, burst clustering, personal preference learning, MMR selection, XMP sidecars and a darkroom HTML contact sheet."
+description = "Burst-shot best-frame and micro-expression ranker: groups near-duplicate bursts and picks the frame where everyone's eyes are open, with blink, expression, motion-blur and composition scoring, XMP sidecars and an HTML contact sheet."
 readme = "README.md"
 license = { file = "LICENSE" }
 authors = [{ name = "Shuvam Mukherjee" }]
 requires-python = ">=3.11"
 dependencies = ["numpy>=1.26", "Pillow>=10.0"]
-keywords = ["photography", "photo-culling", "computer-vision", "video", "lightroom", "darktable", "xmp", "burst", "sharpness", "aesthetics"]
+keywords = ["photography", "burst-photography", "photo-culling", "blink-detection", "micro-expressions", "computer-vision", "video", "lightroom", "darktable", "xmp"]
 classifiers = [
   "Development Status :: 3 - Alpha",
   "Environment :: Console",
