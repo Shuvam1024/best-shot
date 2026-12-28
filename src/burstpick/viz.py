@@ -152,6 +152,9 @@ def run_benchmark(
         focus = focus_benchmark(n_scenes)
         cull_stats, cold = culling_benchmark(work)
         video = video_benchmark(work)
+        people, presult = people_benchmark(work)
+        fig_group_burst(presult, people, out_dir / "group_burst_ranking.png")
+        fig_detector_accuracy(people, out_dir / "detector_accuracy_benchmark.png")
         fig_contact_sheet(cold, out_dir / "burst_culling_contact_sheet.png")
         fig_bokeh_vs_naive(focus, out_dir / "bokeh_vs_naive_sharpness.png")
         fig_throughput(cull_stats, video, out_dir / "throughput_and_cache_benchmark.png")
@@ -162,11 +165,305 @@ def run_benchmark(
             "machine": platform.machine(),
         },
         "focus": {k: v for k, v in focus.items() if k != "rows"},
+        "people": people,
         "culling": cull_stats,
         "video": video,
     }
     (out_dir / "benchmark.json").write_text(json.dumps(summary, indent=2, default=float))
     return summary
+
+
+# --------------------------------------------------------------------------- people benchmark
+
+
+def _iou(a: Sequence[float], b: Sequence[float]) -> float:
+    ax1, ay1, bx1, by1 = a[0] + a[2], a[1] + a[3], b[0] + b[2], b[1] + b[3]
+    iw = max(0.0, min(ax1, bx1) - max(a[0], b[0]))
+    ih = max(0.0, min(ay1, by1) - max(a[1], b[1]))
+    inter = iw * ih
+    union = a[2] * a[3] + b[2] * b[3] - inter
+    return inter / union if union > 0 else 0.0
+
+
+def _f1(tp: int, fp: int, fn: int) -> dict[str, float]:
+    p = tp / (tp + fp) if tp + fp else 1.0
+    r = tp / (tp + fn) if tp + fn else 1.0
+    return {"precision": p, "recall": r, "f1": 2 * p * r / (p + r) if p + r else 0.0,
+            "tp": tp, "fp": fp, "fn": fn}  # fmt: skip
+
+
+def _auc(pos: Sequence[float], neg: Sequence[float]) -> float:
+    if not pos or not neg:
+        return float("nan")
+    wins = sum((p > n) + 0.5 * (p == n) for p in pos for n in neg)
+    return float(wins / (len(pos) * len(neg)))
+
+
+def people_benchmark(
+    work: Path, n_group: int = 8, n_moving: int = 4, frames_per_burst: int = 8, seed: int = 21
+) -> tuple[dict[str, Any], CullResult]:
+    """Detector accuracy and group-burst hero ranking on rendered people bursts.
+
+    Every burst has exactly one hero (everyone's eyes open, natural expressions, sharp,
+    well framed) and one controlled flaw per other frame, so every number below is
+    checked against ground truth rather than eyeballed.
+    """
+    shoot = work / "people"
+    labels = synth.make_people_shoot(shoot, n_group, n_moving, frames_per_burst, seed=seed)
+    t = time.perf_counter()
+    full = cull_photos(shoot, CullConfig(use_cache=False))
+    t_full = time.perf_counter() - t
+    t = time.perf_counter()
+    plain = cull_photos(shoot, CullConfig(use_cache=False, use_faces=False))
+    t_plain = time.perf_counter() - t
+    truth = {f.file: f for f in labels}
+    ids = [fr.record.id for fr in full.frames]
+    plain_idx = {fr.record.id: k for k, fr in enumerate(plain.frames)}
+
+    det_tp = det_fp = det_fn = 0
+    blink = [0, 0, 0]
+    half = [0, 0, 0]
+    speech = [0, 0, 0]
+    state_ok = state_n = 0
+    open_true: list[float] = []
+    open_closed: list[float] = []
+    for k, i in enumerate(ids):
+        fr, lab = full.frames[k], truth[i]
+        faces = fr.analysis.people.faces if fr.analysis.people else []
+        used: set[int] = set()
+        for ft in lab.faces:
+            best, bj = 0.0, -1
+            for j, fa in enumerate(faces):
+                o = _iou(ft.box, fa.detection.box)
+                if j not in used and o > best:
+                    best, bj = o, j
+            if bj < 0 or best < 0.3:
+                det_fn += 1
+                continue
+            used.add(bj)
+            det_tp += 1
+            fa = faces[bj]
+            for acc, pred, real in (
+                (blink, fa.blinking, ft.blink),
+                (half, fa.half_open, ft.half_blink),
+                (speech, fa.expression.mid_speech, ft.mid_speech),
+            ):
+                acc[0] += int(pred and real)
+                acc[1] += int(pred and not real)
+                acc[2] += int(real and not pred)
+            if abs(ft.yaw) < 0.3 and fa.eye_open is not None:
+                real_state = "blink" if ft.blink else "half" if ft.half_blink else "open"
+                pred_state = "blink" if fa.blinking else "half" if fa.half_open else "open"
+                state_ok += int(real_state == pred_state)
+                state_n += 1
+                (open_closed if ft.blink else open_true if real_state == "open" else []).append(
+                    fa.eye_open
+                )
+        det_fp += len(faces) - len(used)
+
+    bursts = sorted({f.burst for f in labels})
+    hits = {"burstpick": 0, "no_faces": 0, "naive": 0}
+    reason_hit: dict[str, list[int]] = {}
+    motion_pos: list[float] = []
+    motion_neg: list[float] = []
+    for b in bursts:
+        members = [k for k, i in enumerate(ids) if truth[i].burst == b]
+        hero = next(k for k in members if truth[ids[k]].is_best)
+        best = max(members, key=lambda k: full.frames[k].decision.score)
+        hits["burstpick"] += int(best == hero)
+        pm = [plain_idx[ids[k]] for k in members]
+        pbest = max(pm, key=lambda k: plain.frames[k].decision.score)
+        hits["no_faces"] += int(plain.frames[pbest].record.id == ids[hero])
+        nbest = max(members, key=lambda k: full.frames[k].analysis.features["naive_laplacian"])
+        hits["naive"] += int(nbest == hero)
+        for k in members:
+            lab, d = truth[ids[k]], full.frames[k].decision
+            m = d.scores.get("motion", 0.0)
+            (motion_pos if lab.variant == "motion" else motion_neg).append(m)
+            if lab.flaw:
+                reason_hit.setdefault(lab.variant, [0, 0])
+                reason_hit[lab.variant][0] += int(lab.flaw in d.reasons)
+                reason_hit[lab.variant][1] += 1
+    n = len(ids)
+    stats = {
+        "images": n,
+        "bursts": len(bursts),
+        "group_bursts": n_group,
+        "moving_bursts": n_moving,
+        "faces": det_tp + det_fn,
+        "face_detection": _f1(det_tp, det_fp, det_fn),
+        "blink": _f1(*blink),
+        "half_blink": _f1(*half),
+        "mid_speech": _f1(*speech),
+        "eye_state_accuracy": state_ok / max(state_n, 1),
+        "eye_state_faces": state_n,
+        "open_score_open_eyes": float(np.mean(open_true)) if open_true else float("nan"),
+        "open_score_blinks": float(np.mean(open_closed)) if open_closed else float("nan"),
+        "motion_auc": _auc(motion_pos, motion_neg),
+        "hero_top1": {k: v / len(bursts) for k, v in hits.items()},
+        "flaw_explained": {k: v[0] / v[1] for k, v in sorted(reason_hit.items())},
+        "seconds_with_faces": t_full,
+        "seconds_without_faces": t_plain,
+        "images_per_s_with_faces": n / t_full,
+    }
+    return stats, full
+
+
+def _frame_image(f: Any, side: int) -> ByteArray:
+    """The frame itself, downscaled (sharper than the gallery thumbnail)."""
+    try:
+        with Image.open(f.record.source) as src:
+            im = src.convert("RGB")
+        im.thumbnail((side, side), Image.Resampling.LANCZOS)
+        return np.asarray(im, dtype=np.uint8)
+    except (OSError, ValueError):
+        return _thumb(f)
+
+
+def _face_boxes(ax: Any, f: Any, w: int, h: int) -> None:
+    from matplotlib.patches import Rectangle
+
+    if f.analysis.people is None:
+        return
+    for fa in f.analysis.people.faces:
+        x, y, bw, bh = fa.detection.box
+        c = BAD if fa.blinking else "#f5c542" if fa.half_open else GOOD
+        ax.add_patch(
+            Rectangle((x * w, y * h), bw * w, bh * h, fill=False, edgecolor=c, linewidth=2)
+        )
+
+
+def fig_group_burst(result: CullResult, stats: dict[str, Any], path: Path) -> Path:
+    """One group burst ranked best to worst, with per-face eye state and reasons."""
+    plt = _plt()
+    groups = [c for c in result.clusters if len(c) >= 6]
+
+    def interest(c: Any) -> tuple[int, int, int]:
+        top = list(c.members)[:8]
+        reasons = {r for m in top for r in result.frames[m].decision.reasons}
+        crowd = sum(1 for m in top if result.frames[m].analysis.features.get("n_faces", 0) >= 3)
+        return (int("blink_detected" in reasons), crowd, len(reasons))
+
+    cluster = max(groups, key=interest)
+    members = sorted(cluster.members, key=lambda m: result.frames[m].decision.cluster_rank)[:8]
+    fig = plt.figure(figsize=(17, 11.5))
+    gs = fig.add_gridspec(3, 4, height_ratios=[1.0, 1.0, 1.15], hspace=0.42, wspace=0.1)
+    colors = {"pick": GOOD, "maybe": "#f5c542", "reject": BAD}
+    for col, m in enumerate(members):
+        f = result.frames[m]
+        d = f.decision
+        img = _frame_image(f, 720)
+        ax = fig.add_subplot(gs[col // 4, col % 4])
+        ax.imshow(img)
+        _face_boxes(ax, f, img.shape[1], img.shape[0])
+        for k in (1, 2):
+            ax.axvline(img.shape[1] * k / 3, color="#ffffff30", lw=0.8, ls="--")
+            ax.axhline(img.shape[0] * k / 3, color="#ffffff30", lw=0.8, ls="--")
+        ax.set_xticks([])
+        ax.set_yticks([])
+        for s in ax.spines.values():
+            s.set_edgecolor(colors[d.decision])
+            s.set_linewidth(3)
+        ax.text(0.03, 0.95, f"#{col + 1} {d.decision.upper()}", transform=ax.transAxes, va="top",
+                fontsize=10, fontweight="bold", color=colors[d.decision],
+                bbox={"facecolor": "#000000aa", "edgecolor": "none", "pad": 3})  # fmt: skip
+        eyes = d.eyes_label or "no faces"
+        ecol = BAD if "blinking" in eyes else FG
+        ax.set_title(eyes, fontsize=12, color=ecol, fontweight="bold")
+        expr = d.scores.get("expression")
+        sub = f"score {d.score:.2f}  ·  blur {d.scores.get('motion', 0.0):.2f}"
+        if expr is not None:
+            sub = f"expr {expr:.2f}  ·  " + sub
+        reasons = [
+            r.replace("_", " ") for r in d.reasons if r not in ("burst_runner_up", "low_score")
+        ]
+        ax.set_xlabel(
+            sub + "\n" + (", ".join(reasons[:2]) or "burst hero"), color=MUTED, fontsize=10
+        )
+    a1 = fig.add_subplot(gs[2, 0:2])
+    h = stats["hero_top1"]
+    names = [
+        "naive sharpness\n(Laplacian variance)",
+        "burstpick\nwithout faces",
+        "burstpick\nfaces + eyes + expression",
+    ]
+    vals = [h["naive"], h["no_faces"], h["burstpick"]]
+    bars = a1.barh(names, vals, color=[NAIVE, "#8a6a4a", ACCENT])
+    for b, v in zip(bars, vals, strict=True):
+        a1.text(
+            v + 0.015,
+            b.get_y() + b.get_height() / 2,
+            f"{v:.0%}",
+            va="center",
+            color=FG,
+            fontweight="bold",
+        )
+    a1.set_xlim(0, 1.12)
+    a1.invert_yaxis()
+    a1.set_title(
+        f"Picks the true hero frame\n({stats['bursts']} bursts, {stats['images']} frames)",
+        color=FG,
+        fontsize=11,
+    )
+    a1.grid(axis="x", color="#1d2027")
+    a1.set_axisbelow(True)
+    a2 = fig.add_subplot(gs[2, 2:4])
+    fe = stats["flaw_explained"]
+    keys = list(fe)
+    a2.barh([k.replace("_", " ") for k in keys], [fe[k] for k in keys], color=GOOD)
+    for y, k in enumerate(keys):
+        a2.text(fe[k] + 0.015, y, f"{fe[k]:.0%}", va="center", color=FG)
+    a2.set_xlim(0, 1.15)
+    a2.invert_yaxis()
+    a2.set_title("Flawed frames whose flaw is named\nin burstpick's reasons", color=FG, fontsize=11)
+    a2.grid(axis="x", color="#1d2027")
+    a2.set_axisbelow(True)
+    fig.suptitle("One group burst, ranked best to worst: blinks, half-blinks and mid-word mouths sink a frame",
+                 fontsize=14, color=FG, fontweight="bold", y=0.995)  # fmt: skip
+    fig.savefig(path, dpi=130, bbox_inches="tight")
+    plt.close(fig)
+    return path
+
+
+def fig_detector_accuracy(stats: dict[str, Any], path: Path) -> Path:
+    plt = _plt()
+    fig, (a1, a2) = plt.subplots(
+        1, 2, figsize=(14, 5), gridspec_kw={"width_ratios": [1.5, 1], "wspace": 0.3}
+    )
+    rows = [("face detection", stats["face_detection"]), ("blink", stats["blink"]),
+            ("half-blink", stats["half_blink"]), ("mid-speech mouth", stats["mid_speech"])]  # fmt: skip
+    y = np.arange(len(rows))
+    hgt = 0.26
+    for off, key, col in ((-hgt, "precision", NAIVE), (0.0, "recall", GOOD), (hgt, "f1", ACCENT)):
+        vals = [r[1][key] for r in rows]
+        a1.barh(y + off, vals, height=hgt, color=col, label=key)
+        for yy, v in zip(y + off, vals, strict=True):
+            a1.text(v + 0.01, yy, f"{v:.2f}", va="center", fontsize=8.5, color=FG)
+    a1.set_yticks(y, [r[0] for r in rows])
+    a1.set_xlim(0, 1.13)
+    a1.invert_yaxis()
+    a1.legend(loc="upper center", bbox_to_anchor=(0.5, -0.08), frameon=False, labelcolor=FG, ncol=3)
+    a1.set_title(
+        f"Per-face detectors vs ground truth ({stats['faces']} faces)", color=FG, fontsize=11
+    )
+    a1.grid(axis="x", color="#1d2027")
+    a1.set_axisbelow(True)
+    names = ["eye state\n(open / half / closed)", "motion-blur\nranking AUC"]
+    vals = [stats["eye_state_accuracy"], stats["motion_auc"]]
+    bars = a2.bar(names, vals, color=[GOOD, ACCENT], width=0.55)
+    for b, v in zip(bars, vals, strict=True):
+        a2.text(b.get_x() + b.get_width() / 2, v + 0.02, f"{v:.0%}" if b is bars[0] else f"{v:.3f}",
+                ha="center", color=FG, fontweight="bold")  # fmt: skip
+    a2.set_ylim(0, 1.15)
+    a2.set_title(
+        f"Open eyes score {stats['open_score_open_eyes']:.2f} on average, blinks {stats['open_score_blinks']:.2f}",
+        color=FG, fontsize=11,
+    )  # fmt: skip
+    a2.grid(axis="y", color="#1d2027")
+    a2.set_axisbelow(True)
+    fig.savefig(path, dpi=130, bbox_inches="tight")
+    plt.close(fig)
+    return path
 
 
 # --------------------------------------------------------------------------- figures
@@ -362,7 +659,17 @@ def fig_throughput(cull: dict[str, Any], video: dict[str, Any], path: Path) -> P
 
 def summarize(summary: dict[str, Any]) -> Sequence[str]:
     f, c, v = summary["focus"], summary["culling"], summary["video"]
+    p = summary.get("people")
+    lines = []
+    if p:
+        h = p["hero_top1"]
+        lines += [
+            f"group-burst hero top-1: burstpick {h['burstpick']:.0%} vs no-faces {h['no_faces']:.0%} vs naive {h['naive']:.0%}",
+            f"faces: detection F1 {p['face_detection']['f1']:.2f}, blink F1 {p['blink']['f1']:.2f}, "
+            f"eye state {p['eye_state_accuracy']:.0%}, motion AUC {p['motion_auc']:.3f}",
+        ]
     return [
+        *lines,
         f"focus top-1: burstpick {f['top1_accuracy']['burstpick']:.0%} vs naive {f['top1_accuracy']['naive']:.0%}",
         f"burst hero top-1: {c['hero_top1']:.0%} (naive {c['naive_hero_top1']:.0%}), cluster ARI {c['cluster_ari']:.3f}",
         f"throughput: cold {c['cold_images_per_s']:.0f} img/s, cached {c['warm_images_per_s']:.0f} img/s",

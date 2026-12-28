@@ -34,3 +34,23 @@ def test_figures_render(tmp_path: Path) -> None:
         viz.fig_throughput(cull, video, tmp_path / "c.png"),
     ):
         assert path.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+
+
+def test_people_benchmark_and_figures(tmp_path: Path) -> None:
+    stats, result = viz.people_benchmark(tmp_path, n_group=1, n_moving=1, frames_per_burst=8)
+    assert stats["bursts"] == 2 and stats["images"] == 16
+    assert stats["face_detection"]["recall"] > 0.8
+    assert stats["hero_top1"]["burstpick"] >= stats["hero_top1"]["naive"]
+    assert 0.0 <= stats["eye_state_accuracy"] <= 1.0
+    for path in (
+        viz.fig_group_burst(result, stats, tmp_path / "g.png"),
+        viz.fig_detector_accuracy(stats, tmp_path / "d.png"),
+    ):
+        assert path.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+
+
+def test_iou_and_auc_helpers() -> None:
+    assert viz._iou((0, 0, 1, 1), (0, 0, 1, 1)) == 1.0
+    assert viz._iou((0, 0, 1, 1), (2, 2, 1, 1)) == 0.0
+    assert viz._auc([0.9, 0.8], [0.1, 0.2]) == 1.0
+    assert viz._f1(1, 0, 1)["recall"] == 0.5

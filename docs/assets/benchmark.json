@@ -25,18 +25,79 @@
       "burstpick": 1.0
     }
   },
+  "people": {
+    "images": 96,
+    "bursts": 12,
+    "group_bursts": 8,
+    "moving_bursts": 4,
+    "faces": 224,
+    "face_detection": {
+      "precision": 1.0,
+      "recall": 0.9776785714285714,
+      "f1": 0.9887133182844243,
+      "tp": 219,
+      "fp": 0,
+      "fn": 5
+    },
+    "blink": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "tp": 12,
+      "fp": 0,
+      "fn": 0
+    },
+    "half_blink": {
+      "precision": 1.0,
+      "recall": 0.6,
+      "f1": 0.7499999999999999,
+      "tp": 6,
+      "fp": 0,
+      "fn": 4
+    },
+    "mid_speech": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "tp": 10,
+      "fp": 0,
+      "fn": 0
+    },
+    "eye_state_accuracy": 0.981042654028436,
+    "eye_state_faces": 211,
+    "open_score_open_eyes": 0.9962010582010581,
+    "open_score_blinks": 0.03554166666666666,
+    "motion_auc": 1.0,
+    "hero_top1": {
+      "burstpick": 1.0,
+      "no_faces": 0.3333333333333333,
+      "naive": 0.16666666666666666
+    },
+    "flaw_explained": {
+      "blink": 1.0,
+      "half_blink": 0.9,
+      "mid_speech": 1.0,
+      "motion": 0.8181818181818182,
+      "off_center": 0.9375,
+      "soft": 1.0,
+      "turned_away": 1.0
+    },
+    "seconds_with_faces": 7.864332239005307,
+    "seconds_without_faces": 4.4337167520061485,
+    "images_per_s_with_faces": 12.207012252593008
+  },
   "culling": {
     "images": 54,
     "bursts": 10,
     "cluster_ari": 1.0,
     "hero_top1": 1.0,
     "naive_hero_top1": 0.3,
-    "cold_seconds": 1.134085571000469,
-    "warm_seconds": 0.02886078799929237,
-    "single_thread_seconds": 4.994041382000432,
-    "cold_images_per_s": 47.61545458369796,
-    "warm_images_per_s": 1871.0507835518563,
-    "single_thread_images_per_s": 10.812885971395286,
+    "cold_seconds": 2.6520273729984183,
+    "warm_seconds": 0.03526652399887098,
+    "single_thread_seconds": 7.123769812002138,
+    "cold_images_per_s": 20.36178078318508,
+    "warm_images_per_s": 1531.1971205817945,
+    "single_thread_images_per_s": 7.580256160020881,
     "workers": 8,
     "reasons": {
       "burst_runner_up": 41,
@@ -44,10 +105,12 @@
       "underexposed": 8,
       "clipped_highlights": 7,
       "overexposed": 7,
-      "motion_blur": 6,
+      "softer_than_burst": 7,
       "flat_contrast": 6,
-      "softer_than_burst": 6,
-      "misfocus": 1,
+      "all_eyes_open": 5,
+      "motion_blur": 4,
+      "misfocus": 2,
+      "weak_composition": 1,
       "near_duplicate": 1
     }
   },
@@ -59,12 +122,12 @@
     "shots": 4,
     "hero_stills": 4,
     "timings_s": {
-      "decode": 0.3252037480015133,
-      "analyze": 0.19410471900118864,
-      "embed": 6.021000444889069e-06,
-      "cluster": 0.00026341600096202455,
-      "select": 0.00032303699845215306,
-      "total": 0.520011788001284
+      "decode": 0.34620144099608297,
+      "analyze": 0.41244483800255693,
+      "embed": 7.217997335828841e-06,
+      "cluster": 0.0002569490025052801,
+      "select": 0.00039470100455218926,
+      "total": 0.759428161996766
     }
   }
 }
