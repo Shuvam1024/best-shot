@@ -20,6 +20,7 @@ All coordinates in a `FaceDetection` are normalised to [0, 1] of the analysed im
 from __future__ import annotations
 
 import importlib
+import threading
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -552,8 +553,20 @@ class OpenCVFaceBackend:
         self.cv2 = _require("cv2", "opencv")
         self.min_face = min_face
         self.yunet_model = yunet_model
-        path = self.cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
-        self.cascade = self.cv2.CascadeClassifier(path)
+        self._cascade_path = self.cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
+        # A CascadeClassifier keeps mutable scale data during detection, so sharing one
+        # instance across analysis threads raises cv2.error or segfaults. Give each
+        # thread its own classifier.
+        self._local = threading.local()
+        self._local.cascade = self.cv2.CascadeClassifier(self._cascade_path)
+
+    @property
+    def cascade(self) -> Any:
+        cascade = getattr(self._local, "cascade", None)
+        if cascade is None:
+            cascade = self.cv2.CascadeClassifier(self._cascade_path)
+            self._local.cascade = cascade
+        return cascade
 
     def _boxes(self, rgb: ByteArray) -> list[tuple[float, float, float, float, float]]:
         cv2 = self.cv2

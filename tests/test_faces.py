@@ -127,3 +127,24 @@ def test_opencv_backend_runs_when_installed() -> None:
     img, _ = _render([_person(0.5, synth.SKIN_TONES[1], 0.25)])
     faces = F.OpenCVFaceBackend().detect(img)
     assert all(0 <= f.box[0] <= 1 for f in faces)
+
+
+def test_opencv_backend_is_safe_across_threads() -> None:
+    """Shared Haar cascades are not thread-safe; analysis runs in a thread pool."""
+    pytest.importorskip("cv2")
+    from concurrent.futures import ThreadPoolExecutor
+
+    backend = F.OpenCVFaceBackend()
+    images = [
+        _render([_person(0.35, synth.SKIN_TONES[1], 0.22)])[0],
+        _render([_person(0.6, synth.SKIN_TONES[3], 0.18)])[0],
+        _render([_person(0.5, synth.SKIN_TONES[0], 0.3)])[0],
+    ]
+    expected = [len(backend.detect(im)) for im in images]
+
+    def run(i: int) -> int:
+        return len(backend.detect(images[i % len(images)]))
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        got = list(pool.map(run, range(96)))
+    assert got == [expected[i % len(images)] for i in range(96)]
