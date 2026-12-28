@@ -228,12 +228,21 @@ def burst_motion_scores(
     # defocus, exposure and contrast scale all four directions together and leave the
     # shape alone, while motion blur removes one direction. The burst median shape is the
     # reference, robust as long as fewer than half the frames share one blur direction.
-    e = e / np.maximum(e.sum(axis=1, keepdims=True), 1e-12)
-    ref = np.median(e, axis=0).astype(np.float32)
+    # A shape change only counts as motion blur when the frame really *lost* energy along
+    # that direction against the burst median: when most of a burst is soft, the one
+    # crisp frame also has an unusual shape, but it gained energy everywhere.
+    total = np.maximum(e.sum(axis=1, keepdims=True), 1e-12)
+    shape = e / total
+    ref = np.median(shape, axis=0).astype(np.float32)
+    ref_abs = np.maximum(np.median(e, axis=0), 1e-12)
     out = {}
-    for row, i in zip(e, members, strict=True):
-        rel, _ = burst_motion(row.astype(np.float32), ref)
-        out[i] = float(np.clip(0.85 * rel + 0.15 * single_frame_motion(features[i]), 0.0, 1.0))
+    for row, raw, i in zip(shape, e, members, strict=True):
+        rel, angle = burst_motion(row.astype(np.float32), ref)
+        d = (0, 45, 90, 135).index(int(angle))
+        loss = float(np.clip((1.0 - raw[d] / ref_abs[d]) / 0.4, 0.0, 1.0))
+        out[i] = float(
+            np.clip(0.85 * rel * loss + 0.15 * single_frame_motion(features[i]), 0.0, 1.0)
+        )
     return out
 
 
