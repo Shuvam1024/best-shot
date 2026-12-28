@@ -25,7 +25,8 @@ def to_float(image: ByteArray | FloatArray) -> FloatArray:
 
 
 def to_uint8(image: FloatArray) -> ByteArray:
-    return np.clip(np.rint(image * 255.0), 0, 255).astype(np.uint8)
+    out: ByteArray = np.clip(np.rint(image * 255.0), 0, 255).astype(np.uint8)
+    return out
 
 
 def luma(rgb: FloatArray) -> FloatArray:
@@ -45,7 +46,8 @@ def box_blur(img: FloatArray, radius: int) -> FloatArray:
     integral = padded.cumsum(axis=0).cumsum(axis=1)
     k = 2 * radius + 1
     total = integral[k:, k:] - integral[:-k, k:] - integral[k:, :-k] + integral[:-k, :-k]
-    return (total / float(k * k)).astype(np.float32)
+    out: FloatArray = (total / float(k * k)).astype(np.float32)
+    return out
 
 
 def gaussian_blur(img: FloatArray, sigma: float) -> FloatArray:

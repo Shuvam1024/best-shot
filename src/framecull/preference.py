@@ -80,7 +80,8 @@ class PreferenceModel:
         if missing:
             raise KeyError(f"frames are missing features the model needs: {sorted(set(missing))}")
         x = np.array([[r[n] for n in self.feature_names] for r in rows], dtype=np.float64)
-        return (x - np.asarray(self.mean)) / np.asarray(self.scale)
+        out: F64 = (x - np.asarray(self.mean)) / np.asarray(self.scale)
+        return out
 
     def predict_proba(self, rows: Sequence[Mapping[str, float]]) -> F64:
         if not rows:
