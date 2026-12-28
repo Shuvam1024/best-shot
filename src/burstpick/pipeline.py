@@ -8,6 +8,7 @@ hash, so a second cull of the same shoot only hashes files and reads SQLite rows
 from __future__ import annotations
 
 import io
+import json
 import os
 import shutil
 import subprocess
@@ -34,6 +35,7 @@ from .embeddings import (
     get_backend,
     phash,
 )
+from .faces import FACES_VERSION, FaceBackend, get_face_backend
 from .imageops import ByteArray, FloatArray, fit_size
 from .ingest import (
     FrameRecord,
@@ -44,6 +46,7 @@ from .ingest import (
     ingest_video,
     load_image,
 )
+from .people import NO_PEOPLE, PeopleReport, analyze_people
 from .preference import PreferenceModel
 from .quality import FEATURE_NAMES, QUALITY_VERSION, analyze, features_to_vector, vector_to_features
 from .selector import REASON_TEXT, FrameDecision, SelectConfig, select
@@ -59,6 +62,8 @@ class CullConfig:
     recursive: bool = True
     workers: int = 0
     embedding: str = "spectral"
+    faces: str = "lightweight"
+    use_faces: bool = True
     clip_aesthetic: bool = False
     use_cache: bool = True
     cache_path: Path | None = None
@@ -82,6 +87,7 @@ class FrameAnalysis:
     thumb_jpeg: bytes
     embedding: FloatArray | None = None
     cached: bool = False
+    people: PeopleReport | None = None
 
 
 @dataclass
@@ -186,6 +192,9 @@ def _frame_dict(f: FrameResult, clusters: Sequence[Cluster]) -> dict[str, Any]:
         "dhash": f"{f.analysis.dhash:016x}",
         "features": {k: round(v, 5) for k, v in f.analysis.features.items()},
         "cached": f.analysis.cached,
+        "eyes_label": d.eyes_label,
+        "people_notes": d.people_notes,
+        "faces": [fa.to_dict() for fa in f.analysis.people.faces] if f.analysis.people else [],
     }
 
 
@@ -204,11 +213,20 @@ def _thumb(img: ByteArray, side: int) -> bytes:
 
 class _Analyzer:
     def __init__(
-        self, cfg: CullConfig, cache: FeatureCache | None, backend: EmbeddingBackend
+        self,
+        cfg: CullConfig,
+        cache: FeatureCache | None,
+        backend: EmbeddingBackend,
+        faces: FaceBackend | None = None,
     ) -> None:
         self.cfg = cfg
         self.cache = cache
         self.backend = backend
+        self.faces = faces
+        self.pkey = f"people:{faces.name}" if faces else "people:none"
+        self.pv = (
+            f"{faces.version if faces else FACES_VERSION}+{QUALITY_VERSION}@{cfg.analysis_side}"
+        )
         self.inline = isinstance(backend, SpectralSpatialBackend)
         side = cfg.analysis_side
         self.qv = f"{QUALITY_VERSION}@{side}"
@@ -227,7 +245,12 @@ class _Analyzer:
             hashes = c.get_json(key, "hashes", "h1")
             thumb = c.get_array(key, "thumb", self.tv)
             emb = c.get_array(key, self.ekey, self.ev)
-        cached = all(v is not None for v in (vec, fm, sal, hashes, thumb, emb))
+        people: Any = None
+        if self.faces is None:
+            people = {"faces": [], "features": dict(NO_PEOPLE)}
+        elif c is not None:
+            people = c.get_json(key, self.pkey, self.pv)
+        cached = all(v is not None for v in (vec, fm, sal, hashes, thumb, emb, people))
         small: ByteArray | None = None
         if not cached:
             img = (
@@ -242,6 +265,11 @@ class _Analyzer:
                     c.put_array(key, "quality", self.qv, vec)
                     c.put_array(key, "focus_map", self.qv, fm)
                     c.put_array(key, "saliency", self.qv, sal)
+            if people is None and self.faces is not None:
+                rep_p = analyze_people(img, self.faces, np.asarray(fm, dtype=np.float32))
+                people = json.loads(rep_p.to_json())
+                if c is not None:
+                    c.put_json(key, self.pkey, self.pv, people)
             if hashes is None:
                 hashes = {"dhash": f"{dhash(img):016x}", "phash": f"{phash(img):016x}"}
                 if c is not None:
@@ -260,8 +288,9 @@ class _Analyzer:
                     pil.thumbnail((288, 288), Image.Resampling.BILINEAR)
                     small = np.asarray(pil, dtype=np.uint8)
         assert vec is not None and fm is not None and sal is not None and thumb is not None
+        preport = PeopleReport.from_json(json.dumps(people))
         fa = FrameAnalysis(
-            features=vector_to_features(np.asarray(vec, dtype=np.float32)),
+            features={**vector_to_features(np.asarray(vec, dtype=np.float32)), **preport.features},
             focus_map=np.asarray(fm, dtype=np.float32),
             saliency=np.asarray(sal, dtype=np.float32),
             dhash=int(hashes["dhash"], 16),
@@ -269,6 +298,7 @@ class _Analyzer:
             thumb_jpeg=bytes(np.asarray(thumb, dtype=np.uint8).tobytes()),
             embedding=None if emb is None else np.asarray(emb, dtype=np.float32),
             cached=cached,
+            people=preport if self.faces is not None else None,
         )
         return fa, small
 
@@ -281,7 +311,8 @@ def analyze_records(
     progress: Progress | None = None,
     timings: dict[str, float] | None = None,
 ) -> list[FrameAnalysis]:
-    worker = _Analyzer(cfg, cache, backend)
+    faces = get_face_backend(cfg.faces) if cfg.use_faces else None
+    worker = _Analyzer(cfg, cache, backend, faces)
     t0 = time.perf_counter()
     results: list[tuple[FrameAnalysis, ByteArray | None]] = []
     with ThreadPoolExecutor(max_workers=cfg.n_workers()) as pool:
@@ -341,8 +372,9 @@ def _finish(
     )
     timings["cluster"] = time.perf_counter() - t
     t = time.perf_counter()
+    people = [a.people for a in analyses] if cfg.use_faces else None
     decisions = select(
-        [a.features for a in analyses], clusters, emb, cfg.select, preference, aesthetic
+        [a.features for a in analyses], clusters, emb, cfg.select, preference, aesthetic, people
     )
     timings["select"] = time.perf_counter() - t
     return clusters, decisions
