@@ -40,12 +40,54 @@ def heatmap_png(focus_map: FloatArray, width: int = 120) -> bytes:
     return buf.getvalue()
 
 
+def _faces(f: FrameResult) -> list[dict[str, Any]]:
+    """Compact per-face overlay data: normalised boxes, eye state and expression."""
+    if f.analysis.people is None:
+        return []
+
+    def r4(v: Any) -> list[float]:
+        return [round(float(a), 4) for a in v]
+
+    out = []
+    for fa in f.analysis.people.faces:
+        det = fa.detection
+        out.append(
+            {
+                "box": r4(det.box),
+                "le": r4(det.left_eye.box) if det.left_eye.visible else None,
+                "re": r4(det.right_eye.box) if det.right_eye.visible else None,
+                "eye": None if fa.eye_open is None else round(fa.eye_open, 3),
+                "blink": fa.blinking,
+                "half": fa.half_open,
+                "expr": round(fa.expression.score, 3),
+                "smile": round(fa.expression.smile, 3),
+                "speech": fa.expression.mid_speech,
+                "sharp": round(fa.sharpness, 3),
+            }
+        )
+    return out
+
+
+def _thumb_size(jpeg: bytes) -> tuple[int, int]:
+    try:
+        with Image.open(io.BytesIO(jpeg)) as im:
+            return im.size
+    except OSError:
+        return (3, 2)
+
+
 def _frame(f: FrameResult) -> dict[str, Any]:
     d, r = f.decision, f.record
+    tw, th = _thumb_size(f.analysis.thumb_jpeg)
     return {
         "id": r.id,
         "name": r.id.rsplit("/", 1)[-1],
         "thumb": _data_uri(f.analysis.thumb_jpeg, "image/jpeg"),
+        "tw": tw,
+        "th": th,
+        "faces": _faces(f),
+        "eyesLabel": d.eyes_label,
+        "peopleNotes": d.people_notes,
         "heat": _data_uri(heatmap_png(f.analysis.focus_map), "image/png"),
         "cluster": d.cluster,
         "crank": d.cluster_rank,

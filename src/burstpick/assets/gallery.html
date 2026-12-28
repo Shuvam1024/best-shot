@@ -64,6 +64,27 @@ body.heat .media img.heat { opacity: .62; }
 .card.user .edited { display: block; }
 .rank { position: absolute; right: 7px; bottom: 7px; background: rgba(0,0,0,.65); border-radius: 6px; padding: 0 6px; color: var(--accent); font-weight: 700; }
 .meta { padding: 7px 9px 9px; }
+svg.ov { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; }
+svg.ov .face, svg.ov .eye { fill: none; vector-effect: non-scaling-stroke; stroke-width: 1.6; }
+svg.ov .eye { stroke-width: 1; opacity: .85; }
+svg.ov .open { stroke: var(--pick); } svg.ov .half { stroke: var(--maybe); } svg.ov .blink { stroke: var(--reject); } svg.ov .unk { stroke: var(--muted); }
+svg.ov .ftag { font-family: ui-sans-serif, system-ui, sans-serif; font-weight: 700; paint-order: stroke; stroke: rgba(0,0,0,.8); stroke-width: 2px; }
+svg.ov .ftag.open { fill: var(--pick); } svg.ov .ftag.half { fill: var(--maybe); } svg.ov .ftag.blink { fill: var(--reject); } svg.ov .ftag.unk { fill: var(--muted); }
+svg.ov .thirds line { stroke: rgba(255,255,255,.55); stroke-width: 1; vector-effect: non-scaling-stroke; stroke-dasharray: 4 4; }
+svg.ov .thirds circle { fill: var(--accent); }
+svg.ov .faces, svg.ov .thirds { display: none; }
+body.faces svg.ov .faces, body.thirds svg.ov .thirds { display: inline; }
+body:not(.faces) svg.ov .ftag { display: none; }
+.card svg.ov .ftag, .card svg.ov .eye { display: none; }
+.btn.on { border-color: var(--accent); color: #fff; }
+.people { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; font-size: 10.5px; }
+.pchip { padding: 0 6px; border-radius: 5px; border: 1px solid var(--line); background: #15171c; color: #cfcac2; font-variant-numeric: tabular-nums; }
+.pchip.ok { color: var(--pick); border-color: #1f3a2a; background: #132018; }
+.pchip.bad { color: var(--reject); border-color: #3a2326; background: #23181a; }
+.pchip.warn { color: var(--maybe); border-color: #38331f; background: #1d1c16; }
+.bar.inv .fill { background: linear-gradient(90deg, #3ddc84, #f5c542 45%, #ff5d5d); }
+.ftable td:first-child { color: var(--muted); }
+.ftable td.ok { color: var(--pick); } .ftable td.bad { color: var(--reject); } .ftable td.warn { color: var(--maybe); }
 .meta .line { display: flex; justify-content: space-between; gap: 6px; }
 .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #cfcac2; }
 .score { font-variant-numeric: tabular-nums; color: var(--muted); }
@@ -104,12 +125,14 @@ kbd { display: inline-block; min-width: 22px; text-align: center; padding: 1px 6
 @media (max-width: 1000px) { .layout { grid-template-columns: 1fr; } aside { position: static; height: auto; border-left: 0; } }
 </style>
 </head>
-<body>
+<body class="faces">
 <header>
   <div class="brand"><span class="aperture"></span>burstpick</div>
   <div class="source" id="source"></div>
   <div class="chips" id="filters"></div>
   <button class="btn" id="heatBtn" title="Focus heatmap (H)">Focus map</button>
+  <button class="btn on" id="facesBtn" title="Face, eye and expression overlay (B)">Faces</button>
+  <button class="btn" id="thirdsBtn" title="Rule-of-thirds grid (G)">Thirds</button>
   <button class="btn primary" id="exportBtn" title="Export picks.json (E)">Export picks</button>
   <button class="btn" id="helpBtn" title="Shortcuts (?)">?</button>
 </header>
@@ -134,6 +157,8 @@ kbd { display: inline-block; min-width: 22px; text-align: center; padding: 1px 6
       <tr><td><kbd>U</kbd></td><td>unflag</td></tr>
       <tr><td><kbd>0</kbd>&ndash;<kbd>5</kbd></td><td>star rating</td></tr>
       <tr><td><kbd>H</kbd></td><td>toggle focus heatmap</td></tr>
+      <tr><td><kbd>B</kbd></td><td>toggle face boxes, eye-open state and expression</td></tr>
+      <tr><td><kbd>G</kbd></td><td>toggle rule-of-thirds grid</td></tr>
       <tr><td><kbd>C</kbd></td><td>compare with the burst hero</td></tr>
       <tr><td><kbd>F</kbd></td><td>cycle filter: all, picks, maybes, rejects</td></tr>
       <tr><td><kbd>E</kbd></td><td>export picks.json for <code>burstpick train-prefs</code></td></tr>
@@ -155,8 +180,54 @@ kbd { display: inline-block; min-width: 22px; text-align: center; padding: 1px 6
   var filter = "all";
   var sel = 0;
   var order = [];
-  var SCORE_KEYS = [["sharpness", "Sharpness"], ["exposure", "Exposure"], ["composition", "Composition"], ["color", "Colour"], ["technical", "Technical"]];
-  var SOFT_REASONS = { burst_runner_up: 1, near_duplicate: 1, softer_than_burst: 1, low_score: 1, flat_contrast: 1, crushed_shadows: 1 };
+  var SCORE_KEYS = [["sharpness", "Sharpness"], ["eyes", "Eyes open"], ["expression", "Expression"], ["exposure", "Exposure"], ["composition", "Composition"], ["color", "Colour"], ["technical", "Technical"]];
+  var SVGNS = "http://www.w3.org/2000/svg";
+  function sv(tag, attrs, parent) {
+    var e = document.createElementNS(SVGNS, tag);
+    Object.keys(attrs).forEach(function (k) { e.setAttribute(k, attrs[k]); });
+    if (parent) parent.appendChild(e);
+    return e;
+  }
+  function faceState(fc) {
+    if (fc.eye === null) return "unk";
+    return fc.blink ? "blink" : (fc.half ? "half" : "open");
+  }
+  function overlay(f, detailed) {
+    var w = f.tw || 3, hh = f.th || 2;
+    var s = sv("svg", { "class": "ov", viewBox: "0 0 " + w + " " + hh, preserveAspectRatio: "xMidYMid meet" });
+    var g3 = sv("g", { "class": "thirds" }, s);
+    [1, 2].forEach(function (k) {
+      sv("line", { x1: w * k / 3, y1: 0, x2: w * k / 3, y2: hh }, g3);
+      sv("line", { x1: 0, y1: hh * k / 3, x2: w, y2: hh * k / 3 }, g3);
+    });
+    [1, 2].forEach(function (a) { [1, 2].forEach(function (b) { sv("circle", { cx: w * a / 3, cy: hh * b / 3, r: Math.max(w, hh) * 0.006 }, g3); }); });
+    var gf = sv("g", { "class": "faces" }, s);
+    (f.faces || []).forEach(function (fc, k) {
+      var st = faceState(fc), b = fc.box;
+      sv("rect", { "class": "face " + st, x: b[0] * w, y: b[1] * hh, width: b[2] * w, height: b[3] * hh, rx: Math.max(w, hh) * 0.006 }, gf);
+      if (detailed) {
+        [fc.le, fc.re].forEach(function (e) {
+          if (!e) return;
+          sv("rect", { "class": "eye " + st, x: e[0] * w, y: e[1] * hh, width: e[2] * w, height: e[3] * hh }, gf);
+        });
+        var fs = Math.max(w, hh) * 0.03;
+        var t = sv("text", { "class": "ftag " + st, x: b[0] * w, y: Math.max(fs, b[1] * hh - fs * 0.35), "font-size": fs }, gf);
+        t.textContent = "#" + (k + 1) + " " + (st === "blink" ? "blink" : st === "half" ? "half" : st === "unk" ? "?" : "open");
+      }
+    });
+    return s;
+  }
+  function peopleChips(f) {
+    var box = el("div", "people");
+    if (f.faces && f.faces.length) {
+      var cls = /blinking/.test(f.eyesLabel) ? "bad" : (f.faces.some(function (x) { return x.half; }) ? "warn" : "ok");
+      box.appendChild(el("span", "pchip " + cls, f.eyesLabel));
+      if (f.scores.expression !== undefined) box.appendChild(el("span", "pchip", "expr " + f.scores.expression.toFixed(2)));
+    }
+    if (f.scores.motion !== undefined) box.appendChild(el("span", "pchip" + (f.scores.motion > 0.5 ? " bad" : f.scores.motion > 0.25 ? " warn" : ""), "blur " + f.scores.motion.toFixed(2)));
+    return box;
+  }
+  var SOFT_REASONS = { half_blink: 1, soft_face: 1, weak_composition: 1, burst_runner_up: 1, near_duplicate: 1, softer_than_burst: 1, low_score: 1, flat_contrast: 1, crushed_shadows: 1 };
 
   function el(tag, cls, text) {
     var e = document.createElement(tag);
@@ -207,7 +278,7 @@ kbd { display: inline-block; min-width: 22px; text-align: center; padding: 1px 6
     var m = el("div", "media");
     var img = el("img", "photo"); img.src = f.thumb; img.alt = f.id; img.loading = "lazy";
     var heat = el("img", "heat"); heat.src = f.heat; heat.alt = "";
-    m.appendChild(img); m.appendChild(heat);
+    m.appendChild(img); m.appendChild(heat); m.appendChild(overlay(f, false));
     m.appendChild(el("span", "badge"));
     m.appendChild(el("span", "edited"));
     if (f.portfolio) m.appendChild(el("span", "rank", "#" + f.portfolio));
@@ -216,7 +287,7 @@ kbd { display: inline-block; min-width: 22px; text-align: center; padding: 1px 6
     var l1 = el("div", "line"); l1.appendChild(el("span", "name", f.name)); l1.appendChild(el("span", "score", f.score.toFixed(2)));
     var l2 = el("div", "line"); l2.appendChild(el("span", "starsBox"));
     l2.appendChild(el("span", "score", f.time !== null ? f.time.toFixed(2) + "s" : (f.exif.shutter_label || "")));
-    meta.appendChild(l1); meta.appendChild(l2);
+    meta.appendChild(l1); meta.appendChild(l2); meta.appendChild(peopleChips(f));
     var rs = el("div", "reasons");
     f.reasons.slice(0, 3).forEach(function (r) { rs.appendChild(el("span", "reason" + (SOFT_REASONS[r] ? " soft" : ""), r.replace(/_/g, " "))); });
     meta.appendChild(rs);
@@ -272,7 +343,7 @@ kbd { display: inline-block; min-width: 22px; text-align: center; padding: 1px 6
     var i = sel, f = F[i], p = document.getElementById("panel"); p.innerHTML = "";
     if (!f) return;
     var pv = el("div", "preview"); var a = el("img"); a.src = f.thumb; var h = el("img", "heat"); h.src = f.heat;
-    pv.appendChild(a); pv.appendChild(h); p.appendChild(pv);
+    pv.appendChild(a); pv.appendChild(h); pv.appendChild(overlay(f, true)); p.appendChild(pv);
     p.appendChild(el("div", "title", f.id));
     var l = labelOf(i);
     var sub = el("div", "sub");
@@ -282,13 +353,31 @@ kbd { display: inline-block; min-width: 22px; text-align: center; padding: 1px 6
     sub.appendChild(document.createTextNode("  score " + f.score.toFixed(3) + (f.portfolio ? "  \u00b7  portfolio #" + f.portfolio : "")));
     p.appendChild(sub);
     var bars = el("div", "bars");
-    SCORE_KEYS.forEach(function (k) { bars.appendChild(bar(k[1], f.scores[k[0]])); });
+    SCORE_KEYS.forEach(function (k) { if (f.scores[k[0]] !== undefined) bars.appendChild(bar(k[1], f.scores[k[0]])); });
+    if (f.scores.motion !== undefined) { var mb = bar("Motion blur", f.scores.motion); mb.classList.add("inv"); bars.appendChild(mb); }
     if (f.pref !== null) bars.appendChild(bar("Your taste", f.pref));
     if (f.aes !== null) bars.appendChild(bar("CLIP aesthetic", f.aes));
     bars.appendChild(bar("Vs. burst best", f.relsharp));
     p.appendChild(bars);
     if (f.reasonText.length) {
       var ul = el("ul", "why"); f.reasonText.forEach(function (t) { ul.appendChild(el("li", "", t)); }); p.appendChild(ul);
+    }
+    if (f.faces && f.faces.length) {
+      p.appendChild(el("h2", "", "People \u00b7 " + f.eyesLabel));
+      var ft = el("table", "ftable");
+      var hd = el("tr"); ["Face", "Eyes", "Expression", "Sharp"].forEach(function (t) { hd.appendChild(el("td", "", t)); }); ft.appendChild(hd);
+      f.faces.forEach(function (fc, k) {
+        var st = faceState(fc), tr = el("tr");
+        tr.appendChild(el("td", "", "#" + (k + 1) + (fc.speech ? " \u00b7 mid-word" : "")));
+        tr.appendChild(el("td", st === "open" ? "ok" : st === "blink" ? "bad" : "warn", fc.eye === null ? "\u2013" : (st === "blink" ? "blinking " : st === "half" ? "half " : "open ") + pct(fc.eye) + "%"));
+        tr.appendChild(el("td", fc.expr < 0.45 ? "warn" : "", fc.expr.toFixed(2)));
+        tr.appendChild(el("td", "", fc.sharp.toFixed(2)));
+        ft.appendChild(tr);
+      });
+      p.appendChild(ft);
+      if (f.peopleNotes && f.peopleNotes.length) {
+        var pn = el("ul", "why"); f.peopleNotes.forEach(function (t) { pn.appendChild(el("li", "", t)); }); p.appendChild(pn);
+      }
     }
     var ex = f.exif, parts = [];
     if (ex.camera) parts.push(ex.camera);
@@ -373,6 +462,9 @@ kbd { display: inline-block; min-width: 22px; text-align: center; padding: 1px 6
   }
 
   document.getElementById("heatBtn").onclick = function () { document.body.classList.toggle("heat"); };
+  function toggleView(cls, id) { var on = document.body.classList.toggle(cls); document.getElementById(id).classList.toggle("on", on); }
+  document.getElementById("facesBtn").onclick = function () { toggleView("faces", "facesBtn"); };
+  document.getElementById("thirdsBtn").onclick = function () { toggleView("thirds", "thirdsBtn"); };
   document.getElementById("exportBtn").onclick = exportPicks;
   document.getElementById("helpBtn").onclick = function () { document.getElementById("help").classList.add("on"); };
   document.querySelectorAll(".overlay").forEach(function (o) { o.onclick = function (e) { if (e.target === o) closeOverlays(); }; });
@@ -387,6 +479,8 @@ kbd { display: inline-block; min-width: 22px; text-align: center; padding: 1px 6
     else if (k === "u" || k === "U") { setFlag(null); }
     else if (k >= "0" && k <= "5") { setFlag(undefined, Number(k)); }
     else if (k === "h" || k === "H") { document.body.classList.toggle("heat"); }
+    else if (k === "b" || k === "B") { toggleView("faces", "facesBtn"); }
+    else if (k === "g" || k === "G") { toggleView("thirds", "thirdsBtn"); }
     else if (k === "c" || k === "C") { openCompare(); }
     else if (k === "f" || k === "F") { var fs = ["all", "pick", "maybe", "reject"]; filter = fs[(fs.indexOf(filter) + 1) % 4]; applyFilter(); }
     else if (k === "e" || k === "E") { exportPicks(); }
@@ -395,6 +489,11 @@ kbd { display: inline-block; min-width: 22px; text-align: center; padding: 1px 6
     e.preventDefault();
   });
 
+  (location.hash || "").replace("#", "").split(",").forEach(function (v) {
+    if (v === "thirds") toggleView("thirds", "thirdsBtn");
+    if (v === "nofaces") toggleView("faces", "facesBtn");
+    if (v === "heat") document.body.classList.add("heat");
+  });
   drawRows(); drawPortfolio(); drawFilters();
   if (F.length) select(D.portfolio.length ? D.portfolio[0] : 0, false);
 })();

@@ -33,7 +33,7 @@ def test_gallery_is_self_contained(result: PL.CullResult, tmp_path: Path) -> Non
     path = gallery.write_gallery(result, tmp_path / "out" / "g.html")
     html = path.read_text()
     assert html.startswith("<!doctype html>")
-    assert "http://" not in html.split("<body>", 1)[1].replace("http://www.w3.org", "")
+    assert "http://" not in html.split("<body", 1)[1].replace("http://www.w3.org", "")
     assert "https://" not in html
     data = _payload(html)
     assert len(data["frames"]) == len(result.frames)
@@ -80,3 +80,19 @@ def test_heatmap_png_is_valid_rgba() -> None:
     img = Image.open(io.BytesIO(png))
     assert img.mode == "RGBA" and img.size == (96, 64)
     assert base64.b64encode(png)
+
+
+def test_gallery_carries_face_overlays(tmp_path: Path) -> None:
+    synth.make_people_shoot(tmp_path / "p", n_group=1, n_moving=0, frames_per_burst=4, seed=3)
+    res = PL.cull_photos(tmp_path / "p", PL.CullConfig(use_cache=False))
+    html = gallery.build_gallery(res)
+    data = _payload(html)
+    framed = [f for f in data["frames"] if f["faces"]]
+    assert framed, "people frames should carry face overlays"
+    f = framed[0]
+    assert f["tw"] > 0 and f["th"] > 0
+    assert f["eyesLabel"].endswith(("eyes open", "blinking"))
+    face = f["faces"][0]
+    assert len(face["box"]) == 4 and 0.0 <= face["expr"] <= 1.0
+    assert {"blink", "half", "eye", "speech", "sharp"} <= set(face)
+    assert 'id="thirdsBtn"' in html and 'id="facesBtn"' in html
