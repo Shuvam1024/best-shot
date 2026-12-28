@@ -94,6 +94,10 @@ def _add_common(p: argparse.ArgumentParser) -> None:
     p.add_argument(
         "--workers", type=int, default=0, help="analysis threads (default: min(8, CPUs))"
     )
+    p.add_argument("--faces", default="lightweight", choices=["lightweight", "opencv", "mediapipe"],
+                   help="face detector backend for eye-open and expression scoring")  # fmt: skip
+    p.add_argument("--no-faces", action="store_true",
+                   help="skip face, eye and expression analysis (landscapes, objects)")  # fmt: skip
     p.add_argument("--cache", type=Path, help=f"cache file (default {default_cache_path()})")
     p.add_argument("--no-cache", action="store_true", help="do not read or write the feature cache")
     p.add_argument("--no-gallery", action="store_true", help="skip the HTML contact sheet")
@@ -110,7 +114,7 @@ def _config(a: argparse.Namespace, **extra: Any) -> CullConfig:
                        min_pick_score=a.min_score, preference_alpha=a.prefs_weight)  # fmt: skip
     return CullConfig(analysis_side=a.analysis_size, workers=a.workers, embedding=a.embedding,
                       clip_aesthetic=a.clip_aesthetic, use_cache=not a.no_cache, cache_path=a.cache,
-                      select=sel, **extra)  # fmt: skip
+                      faces=a.faces, use_faces=not a.no_faces, select=sel, **extra)  # fmt: skip
 
 
 def _load_prefs(a: argparse.Namespace) -> PreferenceModel | None:
@@ -155,7 +159,8 @@ def _summary(result: CullResult, paths: dict[str, Path], quiet: bool) -> None:
     for f in result.portfolio:
         d = f.decision
         extra = f"t={f.record.video_time:.2f}s" if f.record.video_time is not None else ""
-        print(f"   #{d.portfolio_rank:<2} {f.record.id:<40} score {d.score:.2f}  {extra}")
+        eyes = f"  {d.eyes_label}" if d.eyes_label else ""
+        print(f"   #{d.portfolio_rank:<2} {f.record.id:<40} score {d.score:.2f}  {extra}{eyes}")
     for k, p in paths.items():
         print(_c(f"  {k}: {p}", DIM))
 
@@ -264,6 +269,23 @@ def cmd_demo(a: argparse.Namespace) -> int:
     print("  learned preference model (prefs.json):")
     for line in model.explain(top=3):
         print("    - " + line)
+
+    if a.people_bursts > 0:
+        people = synth.make_people_shoot(out / "people", n_group=a.people_bursts,
+                                         n_moving=max(1, a.people_bursts // 2), seed=a.seed)  # fmt: skip
+        pres = cull_photos(out / "people", cfg)
+        (out / "people-report.json").write_text(json.dumps(pres.to_report(), indent=1))
+        write_gallery(pres, out / "people.html")
+        ptruth = {f.file: f for f in people}
+        n_b = len({f.burst for f in people})
+        heroes = 0
+        for b in range(n_b):
+            ms = [k for k, f in enumerate(pres.frames) if ptruth[f.record.id].burst == b]
+            best = max(ms, key=lambda k: pres.frames[k].decision.score)
+            heroes += int(ptruth[pres.frames[best].record.id].is_best)
+        blinks = pres.reason_counts().get("blink_detected", 0)
+        print(f"  group bursts: {len(people)} frames, hero (everyone's eyes open) found in "
+              f"{heroes}/{n_b} bursts, {blinks} blinks caught -> {out / 'people.html'}")  # fmt: skip
 
     if not a.no_video and has_ffmpeg():
         synth.make_video(out / "clip.mp4", seed=a.seed)
@@ -386,6 +408,8 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--bursts", type=int, default=8)
     d.add_argument("--seed", type=int, default=7)
     d.add_argument("--no-video", action="store_true")
+    d.add_argument("--people-bursts", type=int, default=4,
+                   help="rendered group-photo bursts (blinks, mid-word mouths); 0 to skip")  # fmt: skip
     d.add_argument(
         "--figures",
         action="store_true",
