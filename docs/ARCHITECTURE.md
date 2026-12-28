@@ -1,155 +1,180 @@
-# framecull architecture
+# burstpick architecture
 
-framecull turns a folder of shoot photos, or a video file, into a ranked, explained,
-non-destructive cull: burst groups, one or more hero frames per group, a diverse
-top-K portfolio, star ratings and colour labels as XMP sidecars, and an interactive
-contact sheet. Everything runs locally on a CPU. Neural backbones are optional plugins.
+burstpick is a **burst-shot "best frame" and micro-expression ranker**. Casual
+photographers hold the shutter for 10-15 frames of a group or a moving subject and end
+up with a camera roll full of near-duplicates where somebody always blinked, was halfway
+through a word, or moved. burstpick groups those near-duplicates and picks the single
+best frame of each burst, with a per-face explanation of why.
+
+Everything runs locally on a CPU. The default install depends only on NumPy and Pillow;
+CLIP, torchvision, OpenCV and MediaPipe are optional plugins behind small protocols.
 
 This document is the design contract for the codebase. Each section maps to one module
-under `src/framecull/`.
+under `src/burstpick/`.
 
 ## 1. Goals and non-goals
 
 **Goals**
 
-- **Correct focus judgement for real photography.** A tack-sharp subject in front of
-  creamy bokeh must beat a frame that is uniformly, slightly soft. Global Laplacian
-  variance gets this wrong; framecull measures sharpness where the subject is.
-- **Explainable decisions.** Every reject carries machine-readable reasons
-  (`soft_subject`, `motion_blur`, `clipped_highlights`, `near_duplicate`, ...) and every
-  score decomposes into named features.
-- **Non-destructive.** Originals are never opened for writing. Decisions go to XMP
-  sidecars (with backup and dry-run), a JSON report and an HTML gallery.
-- **Fast iteration.** A content-addressed cache makes a re-cull with new weights or a new
-  preference model cost milliseconds per image instead of a full decode.
-- **Zero-download default.** `pip install framecull` pulls only NumPy and Pillow. The
-  default embedding is a deterministic hand-built descriptor. PyTorch, torchvision and
-  OpenCLIP are opt-in extras.
-- **Learns the photographer.** A few dozen keep/reject labels train a small, regularised,
-  interpretable preference model that re-ranks future culls.
+- **Pick the frame a person would pick.** In a group burst the right frame is the one
+  where *everyone* has their eyes open, nobody is mid-word, faces are sharp and the
+  framing is good. A frame where four people look great and one blinked must lose to the
+  frame where all five look fine, even if it is slightly sharper.
+- **People-first, but not people-only.** When faces are present, eye state, expression
+  and face sharpness dominate the ranking. Without faces (pets, sports, landscapes) the
+  ranker falls back to subject sharpness, motion blur, exposure and saliency-based
+  composition.
+- **Explainable decisions.** Every frame carries machine-readable reasons
+  (`all_eyes_open`, `blink_detected`, `mid_speech_mouth`, `natural_smile`,
+  `turned_away`, `motion_blur`, ...) and every score decomposes into named features and
+  per-face measurements.
+- **Burst-relative judgement.** People differ: some have narrow eyes, some always smile
+  with an open mouth. Expression is judged against each person's own baseline across
+  the burst, so transient micro-expressions (half-blinks, mid-sentence mouths) are
+  caught without penalising someone's resting face.
+- **Zero-download default.** The built-in face/landmark detector, eye-state model,
+  expression scorer and embedding are deterministic NumPy code: they work in CI and
+  offline with no model weights.
+- **Non-destructive and fast.** Originals are never written. Decisions go to XMP
+  sidecars, a JSON report and an HTML contact sheet. A content-addressed SQLite cache
+  makes re-ranking with new weights cost milliseconds per frame.
 
 **Non-goals**
 
-- RAW decoding (CR3/NEF/ARW). framecull works on rendered JPEG/PNG/TIFF/WebP/BMP. RAW
-  shooters cull the camera JPEGs or embedded previews and apply the sidecars to the RAWs.
-- Face/eye detection models. Subject location comes from saliency, which keeps the core
-  dependency-free; a detector can plug in later behind the same subject-mask interface.
-- Editing. framecull rates and labels; it does not develop images.
+- Face *recognition*. burstpick tracks "the person at this position across a burst"; it
+  never identifies anyone and stores no biometric templates.
+- Face swapping / compositing. burstpick reports which frame each person looks best in
+  (a compositing hint), but does not edit pixels.
+- RAW decoding. burstpick works on rendered JPEG/PNG/TIFF/WebP/BMP (camera JPEGs or
+  embedded previews); sidecars apply to the RAWs by filename.
 
 ## 2. System overview
 
 ```mermaid
 flowchart LR
-    subgraph Inputs
-        P[Photo folder<br/>JPEG PNG TIFF WebP BMP]
-        V[Video file<br/>MP4 MOV MKV AVI]
-    end
-    subgraph Ingest["ingest.py"]
-        PS[scan + EXIF + content hash]
-        VS[ffprobe + ffmpeg pipe<br/>or OpenCV]
-        SB[shot boundaries<br/>+ adaptive sampling]
-    end
-    subgraph Analysis
+    subgraph Ingest["Ingest + cache"]
+        IN[photo folder / video<br/>EXIF time, content hash<br/>ingest.py]
         C[(SQLite cache<br/>cache.py)]
-        Q[quality.py<br/>focus physics, exposure,<br/>composition, colour]
-        E[embeddings.py<br/>spectral-spatial / torchvision / CLIP]
     end
-    subgraph Decide
-        CL[cluster.py<br/>time window + dHash + cosine graph]
-        PR[preference.py<br/>personal logistic model]
-        SE[selector.py<br/>burst heroes + MMR top-K]
+    subgraph Group["Burst clustering"]
+        H[pHash + dHash<br/>embeddings.py]
+        E[CLIP / torchvision /<br/>spectral-spatial embedding]
+        CL[time window + hash graph<br/>+ cosine refinement<br/>cluster.py]
     end
-    subgraph Outputs
+    subgraph People["Faces + landmarks"]
+        FD[FaceBackend<br/>lightweight / OpenCV / MediaPipe<br/>faces.py]
+    end
+    subgraph Detectors["Per-frame detectors"]
+        EY[eye-open / blink<br/>EAR + iris-sclera contrast<br/>eyes.py]
+        EX[expression naturalness<br/>smile, symmetry, mid-speech,<br/>brow tension, pose<br/>expression.py]
+        MB[directional motion blur<br/>+ bokeh-aware sharpness<br/>quality.py]
+        RT[rule-of-thirds<br/>face/eye anchored<br/>quality.py]
+    end
+    subgraph Rank["Best-frame ranker"]
+        BR[burst-relative stability<br/>+ group consensus<br/>people.py]
+        SE[score fusion, reasons,<br/>pick / maybe / reject<br/>selector.py]
+    end
+    subgraph Out["Outputs"]
+        G[darkroom contact sheet<br/>face overlays, thirds grid<br/>gallery.py]
+        X[XMP sidecars<br/>xmp.py]
         J[report.json]
-        X[.xmp sidecars<br/>xmp.py]
-        G[darkroom gallery.html<br/>gallery.py]
-        F[figures<br/>viz.py]
     end
-    P --> PS
-    V --> VS --> SB
-    PS --> C
-    SB --> C
-    C <--> Q
-    C <--> E
-    Q --> CL
+    IN --> C
+    C <--> H & E & FD & MB
+    H --> CL
     E --> CL
-    CL --> SE
-    PR --> SE
-    SE --> J & X & G
-    G -- picks.json --> PR
-    J --> F
+    FD --> EY & EX & RT
+    MB --> SE
+    EY & EX --> BR
+    CL --> BR
+    RT --> SE
+    BR --> SE
+    SE --> G & X & J
 ```
 
-The orchestration lives in `pipeline.py`. `cli.py` is a thin argparse layer over it.
+The orchestration lives in `pipeline.py`; `cli.py` is a thin argparse layer over it.
+Per-frame analysis (decode, quality, faces, eyes, expression, hashes, embedding) runs in a
+thread pool and is cached per content hash. Burst-level steps (clustering,
+burst-relative expression, ranking) are cheap and always recomputed, so changing a
+weight never re-decodes an image.
 
 ## 3. Module boundaries
 
 | Module | Responsibility | Depends on |
 | --- | --- | --- |
-| `ingest.py` | Discover photos, read EXIF, hash content, decode frames from video, detect shots, sample adaptively | NumPy, Pillow, ffmpeg (or cv2) |
-| `imageops.py` | Pure-NumPy primitives: luma, box/Gaussian blur, Sobel, Laplacian, resize, FFT disk blur | NumPy, Pillow |
-| `cache.py` | Content-addressed feature/embedding store keyed by `(content_hash, extractor, version)` | sqlite3 |
-| `quality.py` | Focus map, saliency, subject sharpness, exposure zones, composition, colour harmony, overall technical score | imageops |
-| `embeddings.py` | `EmbeddingBackend` protocol, built-in spectral-spatial descriptor, perceptual hashes, optional torch/CLIP backends | imageops, optional torch |
+| `ingest.py` | Discover photos, read EXIF, hash content, decode video frames, detect shots | NumPy, Pillow, ffmpeg |
+| `imageops.py` | Pure-NumPy primitives: luma, YCbCr, blurs, Sobel, Laplacian, resize, FFT convolution, connected components | NumPy, Pillow |
+| `cache.py` | Content-addressed store keyed by `(content_hash, extractor, version)` | sqlite3 |
+| `faces.py` | `FaceBackend` protocol, `FaceDetection` data model, built-in lightweight detector, optional OpenCV and MediaPipe backends | imageops, optional cv2 / mediapipe |
+| `eyes.py` | Per-eye openness (EAR, eyelid aperture, iris/sclera contrast), blink flag, group aggregation | faces |
+| `expression.py` | Per-face smile, lip-corner lift, symmetry, mouth opening, mid-speech, brow tension, squint, pose; reasons | faces, eyes |
+| `people.py` | Frame-level people features, person tracking inside a burst, burst-relative stability, group consensus, per-person best frame | eyes, expression |
+| `quality.py` | Bokeh-aware focus map, directional motion blur, exposure, face-anchored or saliency composition, colour | imageops |
+| `embeddings.py` | `EmbeddingBackend` protocol, perceptual hashes, spectral-spatial / torchvision / OpenCLIP backends | imageops, optional torch |
 | `cluster.py` | Two-stage burst and near-duplicate grouping | NumPy |
-| `preference.py` | Personal keep/reject model: fit, cross-validate, explain, save, load | NumPy |
-| `selector.py` | Score fusion, burst-relative judgement, reasons, ratings, labels, MMR | cluster, preference |
+| `preference.py` | Optional personal keep/reject model trained from gallery picks | NumPy |
+| `selector.py` | Score fusion, people gates, reasons, ratings, labels, MMR highlights | people, quality, cluster |
+| `gallery.py` | Self-contained HTML contact sheet: face boxes, eye status, scores, thirds grid, keyboard culling | Pillow |
 | `xmp.py` | Read, merge and write XMP sidecars safely | xml.etree |
-| `gallery.py` | Self-contained HTML contact sheet with keyboard culling and picks export | Pillow |
-| `synth.py` | Procedural photo shoots and multi-shot video with ground truth | imageops, ffmpeg |
-| `viz.py` | README figures and the benchmark harness | matplotlib (extra) |
-| `pipeline.py` | Wires the stages, caching, timing and report assembly | all of the above |
-| `cli.py` | `cull`, `video`, `train-prefs`, `demo`, `cache` commands | pipeline |
+| `synth.py` | Procedural group / moving-subject bursts with exact per-face ground truth | imageops |
+| `viz.py` | Benchmark harness and README figures | matplotlib (extra) |
+| `pipeline.py` / `cli.py` | Wiring, caching, timing, report assembly / command line | everything |
 
-Rules that keep the graph acyclic: analysis modules never import `pipeline`; exporters
-consume the plain-data `CullResult` and never recompute features; optional
-dependencies are imported lazily inside the backend that needs them.
+Rules that keep the graph acyclic: detectors never import `pipeline`; exporters consume
+the plain-data `CullResult` and never recompute features; optional dependencies are
+imported lazily inside the backend that needs them.
 
 ## 4. Data model
 
 ```mermaid
 classDiagram
-    class FrameRecord {
-        id: str
-        source: Path
-        content_hash: str
-        kind: photo | video
-        exif: ExifInfo
-        timestamp: float?
-        order: int
-        video_time: float?
-        shot: int?
-        pixels: ndarray?
+    class FaceDetection {
+        box: x, y, w, h (normalised 0-1)
+        left_eye / right_eye: EyeRegion
+        mouth: MouthRegion
+        yaw: float  (-1 left .. +1 right)
+        confidence: float
+        landmarks: dict
     }
-    class QualityReport {
-        features: dict[str, float]
-        sharpness, exposure, composition, color: float
-        technical: float
-        focus_map: ndarray
+    class EyeState {
+        ear: float
+        aperture: float
+        iris_contrast: float
+        open_score: float
+        closed: bool
     }
-    class Cluster {
-        id: int
-        members: list[int]
-        kind: burst | duplicate | shot | single
-    }
-    class FrameDecision {
-        decision: pick | maybe | reject
-        rating: 1..5
-        label: Green | Yellow | Red
-        reasons: list[str]
+    class FaceExpression {
+        smile, lift, symmetry
+        mouth_open, mid_speech
+        brow_tension, squint, frontal
         score: float
-        portfolio_rank: int?
+        reasons: list
     }
-    FrameRecord --> QualityReport
-    FrameRecord --> Cluster
-    FrameRecord --> FrameDecision
+    class FaceAnalysis {
+        detection: FaceDetection
+        left / right: EyeState
+        expression: FaceExpression
+        sharpness: float
+    }
+    class PeopleReport {
+        faces: list~FaceAnalysis~
+        features: dict  (n_faces, eyes_open_min, blink_count, ...)
+    }
+    FaceAnalysis --> FaceDetection
+    FaceAnalysis --> EyeState
+    FaceAnalysis --> FaceExpression
+    PeopleReport --> FaceAnalysis
 ```
 
-Frame ids are stable: the relative path for photos, `<video>#t=<seconds>` for video
-frames. Content hashes, not paths, key the cache, so renaming or moving a shoot keeps
-its cache warm.
+All geometry is stored in normalised image coordinates so it survives thumbnails, the
+cache and the gallery without rescaling bugs. A frame's `features` dict is the union of
+the image-quality vector (`quality.FEATURE_NAMES`) and the people vector
+(`people.PEOPLE_FEATURE_NAMES`); both are flat floats, so scoring, preference learning
+and the cache treat them uniformly. Per-face detail is kept as JSON for burst-relative
+analysis and the gallery.
 
 ## 5. Ingestion
+
 
 **Photos.** `scan_photos` walks the tree (recursive by default, hidden folders
 skipped) and keeps known extensions case-insensitively. EXIF is read with Pillow's
@@ -198,107 +223,119 @@ footage that is noisy everywhere. A minimum shot length suppresses flash-frame d
 frame crosses a threshold, or when a maximum time gap has passed. Static shots yield few
 candidates; fast action yields many.
 
-## 6. Cache schema
+## 6. Face and landmark detection (`faces.py`)
 
-```sql
-CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-CREATE TABLE features (
-    content_hash TEXT NOT NULL,
-    extractor    TEXT NOT NULL,   -- 'quality', 'embed:spectral', 'embed:torch:resnet18', 'phash'
-    version      TEXT NOT NULL,   -- bumped whenever the extractor's output changes
-    kind         TEXT NOT NULL,   -- 'array' | 'json'
-    dtype        TEXT,
-    shape        TEXT,            -- JSON list
-    payload      BLOB NOT NULL,
-    created_at   REAL NOT NULL,
-    PRIMARY KEY (content_hash, extractor, version)
-);
+```python
+class FaceBackend(Protocol):
+    name: str
+    version: str
+    def detect(self, rgb: ByteArray) -> list[FaceDetection]: ...
 ```
 
-- WAL mode with `synchronous=NORMAL`: safe and fast for a single local writer.
-- Arrays are stored as raw little-endian bytes with dtype and shape, so a read is a
-  single `np.frombuffer` with no pickle (pickle from a shared cache file would be a
-  code-execution risk).
-- Writes are batched in one transaction per cull.
-- Versioned keys make invalidation free: bumping `QUALITY_VERSION` simply misses, and
-  `framecull cache prune` deletes rows whose version is no longer current.
-- Default location: `$XDG_CACHE_HOME/framecull/cache.sqlite`; `--cache PATH` or
-  `--no-cache` override it.
+| Backend | Install | Landmarks | Notes |
+| --- | --- | --- | --- |
+| `lightweight` (default) | built in | estimated eye corners/lids, mouth corners/lips | skin-chroma + elliptical head model + facial-feature evidence; deterministic, ~5 ms per frame |
+| `opencv` | `[opencv]` | eye boxes from Haar eye cascade; YuNet 5-point if a model path is given | robust frontal detection on real photos |
+| `mediapipe` | `[mediapipe]` | 468-point FaceMesh (true 6-point EAR, lip contour) | most accurate landmarks |
 
-## 7. Focus physics and technical quality
+**Lightweight detector.** Runs on a ~320 px proxy of the frame:
 
-### 7.1 Why naive sharpness fails
+1. **Skin likelihood** in YCbCr (chroma box that is largely tone-independent, so it covers
+   light to dark skin) with a luma floor, smoothed with a box filter.
+2. **Connected components** via vectorised label propagation with pointer jumping (pure
+   NumPy, no SciPy). Tall components are cropped to a head-shaped aspect so necks and
+   shoulders don't inflate boxes.
+3. **Head model filter:** area, aspect ratio, ellipse fill ratio, and *facial-feature
+   evidence*: a face must contain darker, non-skin "holes" in the eye band and the mouth
+   band. This rejects arms, wood, sand and warm backgrounds.
+4. **Feature localisation:** the eye band is split left/right and each eye is the
+   darkness-weighted centroid of non-skin pixels; the mouth is the redness/darkness
+   centroid in the lower third. Eye corners, upper/lower lids and mouth corners are
+   estimated from the extent of the feature masks, giving the same landmark layout the
+   other backends produce.
+5. **Pose:** yaw from the horizontal offset of the eye midpoint and mouth from the head
+   centre, plus left/right eye spacing asymmetry.
 
-Global variance of the Laplacian averages over the whole frame. In an f/1.4 portrait,
-60-80 % of the pixels are intentionally defocused, so the metric is dominated by bokeh
-and rates the portrait as "blurry". A uniformly soft deep-focus frame has mild texture
-everywhere and wins. Photographers judge the opposite way: *is the subject sharp?*
+Detections are sorted left-to-right so "person 2" is stable inside a burst.
 
-### 7.2 Multi-scale local focus map
+## 7. Eye-open state and blink detection (`eyes.py`)
 
-On the luma channel at analysis resolution, per tile of a 24 x 24 grid (aspect-adjusted):
+Per eye, three complementary cues (each robust to a different failure):
 
-1. **Tenengrad energy**: mean of `Gx^2 + Gy^2` from Sobel filters.
-2. **Local Laplacian energy**: mean absolute Laplacian, which responds to fine detail.
-3. **High-frequency spectral ratio**: share of FFT power above 1/4 Nyquist in a windowed
-   tile spectrum. It is contrast-invariant, so a dark but sharp tile is not penalised.
+- **Eye Aspect Ratio** (Soukupova & Cech, 2016): `EAR = (|p2-p6| + |p3-p5|) / (2 |p1-p4|)`
+  from six eyelid landmarks. With MediaPipe these are real landmarks; otherwise they are
+  measured from the eye mask.
+- **Eyelid aperture:** the median vertical extent of non-skin pixels over the central
+  columns of the eye, divided by eye width. A closed eye collapses to a thin lash line.
+- **Iris/sclera contrast:** an open eye shows a bright, low-saturation sclera next to a
+  dark iris/pupil; a closed eye shows skin plus a dark line. The cue is the luma gap
+  between the bright and dark tails of the eye mask, normalised by skin luma.
 
-Each cue is computed at full and half scale, normalised by a robust noise estimate
-(Immerkaer's method) so sensor noise is not mistaken for detail, log-compressed, and
-fused into one focus map. The map is the "focus heatmap" in the gallery.
+`open_score = sigmoid((EAR' - 0.18) / 0.04) * (0.6 + 0.4 * contrast)` where `EAR'` blends
+measured EAR and aperture. `closed = open_score < 0.35`. A face's openness is the mean of
+its two eyes unless one is occluded or turned away (low confidence), in which case the
+visible eye is used.
 
-### 7.3 Where is the subject?
+**Group aggregation** reports `eyes_open_mean`, `eyes_open_min` (the worst person),
+`blink_count` and a label such as `1/5 blinking`. The ranker leans on the minimum: one
+blink should sink a group frame.
 
-Subject weight per tile combines:
+## 8. Expression naturalness and micro-expressions (`expression.py`)
 
-- **Spectral-residual saliency** (Hou and Zhang, 2007) on a 64 px thumbnail: log
-  amplitude minus its local average, recombined with the phase.
-- **Colour distinctiveness**: distance of each tile's mean colour from the frame mean.
-- **Centre prior**: a broad Gaussian, since subjects are rarely at the extreme edges.
+Per face, from the mouth/brow/eye regions:
 
-The subject weight deliberately does *not* use sharpness. If it did, a back-focused
-frame would "find" its sharp background and score well. Keeping the two independent is
-what lets framecull call misfocus.
+| Cue | Measurement | Interpretation |
+| --- | --- | --- |
+| Smile / lip-corner lift | height of the mouth corners above the lip mid-line, / mouth width | relaxed or genuine smile |
+| Symmetry | left vs right corner height and corner-to-centre distances | lopsided smirk / grimace |
+| Mouth opening | dark-cavity (and teeth) height / mouth width | mid-speech when open without lift |
+| Brow tension | brow-to-eye distance / face height | frown or squint |
+| Squint balance | eye openness relative to smile (Duchenne smiles narrow the eyes a bit) | eyes squeezed shut vs smiling eyes |
+| Frontal pose | 1 - abs(yaw) | turned away |
 
-### 7.4 Focus features
+The face score is a weighted sum with interpretable reasons: `natural_smile`,
+`neutral_relaxed`, `lopsided_smile`, `mid_speech_mouth`, `brow_tension`,
+`turned_away`.
 
-| Feature | Meaning |
-| --- | --- |
-| `subject_sharpness` | saliency-weighted 85th percentile of the focus map |
-| `background_sharpness` | median focus outside the subject |
-| `focus_peak` | 98th percentile of the focus map anywhere |
-| `subject_isolation` | subject minus background focus (bokeh separation) |
-| `bokeh_fraction` | share of tiles far below the focus peak |
-| `motion_anisotropy` | structure-tensor coherence of gradients in the subject (motion blur smears in one direction) |
-| `naive_laplacian` | log global Laplacian variance, kept as a baseline |
+**Burst-relative stability (`people.py`).** Faces are tracked across a burst by greedy
+matching of normalised face centres (bursts are taken from one spot; a moving subject
+moves smoothly). For each person the median eye openness, mouth opening and lift across
+the burst form a personal baseline. A frame where someone's openness drops below ~60 %
+of their own median is a `half_blink`; a mouth opening far above their baseline without
+a matching smile is a transient `mid_speech_mouth`. Each face gets a stability score
+`exp(-deviation)`, so a naturally narrow-eyed person is not punished in every frame.
+The tracker also records, per person, the frame where they look best: if no single
+frame has everyone at their best, the report includes a compositing hint.
 
-`sharpness_score` maps subject sharpness through a calibrated logistic and
-penalises strong anisotropy. Misfocus is flagged when the peak focus is far away from
-the subject while the subject is soft.
+## 9. Motion blur, bokeh-aware sharpness and composition (`quality.py`)
 
-### 7.5 Exposure (zone system)
+**Bokeh-aware focus.** A local multi-scale focus map (noise-corrected tenengrad,
+scale-ratio crispness, high-frequency spectral share) is read *where the subject is*:
+inside face boxes when faces exist, otherwise on a saliency-weighted subject map built
+without looking at sharpness. Smooth bokeh is therefore not "blur", and back-focus
+(sharp background, soft subject) is caught.
 
-Luma is split into Ansel Adams' eleven zones (0-X). Features: zone histogram entropy,
-highlight clipping (any channel >= 250/255), shadow crush (luma <= 5/255), mean luma,
-dynamic range used (p99.5 - p0.5), global RMS contrast and local micro-contrast (mean of
-8 px windowed standard deviation). The exposure score rewards range and penalises
-clipping and crush super-linearly, because a few percent of blown highlights is already
-a reject for most photographers.
+**Directional motion blur.** Defocus is isotropic; motion blur removes detail along one
+direction only. Two independent measurements on the subject region:
 
-### 7.6 Composition and colour
+1. **Spectral anisotropy:** the windowed power spectrum's high-frequency energy is
+   binned by orientation; motion blur leaves a deep notch along the blur direction
+   (sinc nulls), so `1 - min/max` of the directional energy is high.
+2. **Directional gradient drop-off:** the structure tensor's coherence plus the ratio
+   of gradient energy perpendicular vs parallel to the dominant direction.
 
-- **Power points**: distance from the saliency centroid to the nearest rule-of-thirds
-  intersection, with a slightly lower-scoring centre option for symmetric framing.
-- **Visual balance**: horizontal and vertical moments of the saliency mass.
-- **Background clutter**: entropy of gradient magnitudes outside the subject.
-- **Colour harmony**: circular statistics on the hue of saturated pixels. Mean resultant
-  length captures analogous palettes; the same statistic on doubled angles captures
-  complementary palettes. Colourfulness follows Hasler and Suesstrunk (2003).
+The two are fused into `motion_blur` in [0, 1] with an estimated `motion_angle`; it only
+counts as blur when subject sharpness is also reduced, so naturally striped textures
+(which are sharp) are not flagged.
 
-All features land in one ordered vector (`FEATURE_NAMES`), which is what the cache
-stores and the preference model learns from.
+**Face-anchored rule of thirds.** With people present, composition is judged on the
+eyes and faces: the eye line near the upper third (power-point proximity), headroom
+between ~4 % and ~30 % of frame height, group centre near the centre or a vertical third,
+and a penalty for faces cut by the frame edge (`face_cropped`). Without faces, the
+saliency-centroid thirds score from the subject map is used.
 
-## 8. Embeddings and perceptual hashes
+## 10. Embeddings and perceptual hashes (`embeddings.py`)
+
 
 ```mermaid
 classDiagram
@@ -329,7 +366,8 @@ classDiagram
 `dhash` (gradient hash, 64 bit) and `phash` (DCT hash, 64 bit) are computed for every
 frame; Hamming distance on dHash is the near-duplicate pre-filter.
 
-## 9. Burst and duplicate clustering
+## 11. Burst and duplicate clustering (`cluster.py`)
+
 
 ```mermaid
 flowchart TD
@@ -357,10 +395,33 @@ agglomerative clustering at the burst threshold.
 
 For video, each detected shot is a cluster; long shots are sub-clustered the same way.
 
-## 10. Preference learning
+## 12. Best-frame ranker and group consensus (`selector.py`)
+
+Sub-scores in [0, 1]: `sharpness` (min over faces, motion-penalised), `eyes`
+(`0.65 * min + 0.35 * mean` openness across faces), `expression` (`0.5 * min + 0.5 * mean`
+with burst stability), `composition`, `exposure`, `color`.
+
+| Weight | with faces | without faces |
+| --- | --- | --- |
+| sharpness | 0.26 | 0.40 |
+| eyes | 0.24 | - |
+| expression | 0.18 | - |
+| composition | 0.14 | 0.20 |
+| exposure | 0.12 | 0.25 |
+| color | 0.06 | 0.15 |
+
+**People gates** multiply the fused score so a single defect cannot be averaged away:
+any blink x0.55, half-blink x0.8, mid-speech x0.8, face turned away x0.85, face motion
+blur x0.6, face cropped x0.85. Inside each burst frames are ranked by the gated score;
+the top frame is the **pick** unless it has a hard technical defect, close runners-up
+are **maybe**, the rest **reject**, all with reasons. An MMR pass over picks gives a
+diverse highlights set.
+
+## 13. Preference learning (`preference.py`)
+
 
 A photographer's taste is mostly a re-weighting of interpretable features (some like
-contrast, some like airy high-key). framecull fits an L2-regularised logistic regression
+contrast, some like airy high-key). burstpick fits an L2-regularised logistic regression
 on standardised features with Newton-Raphson (IRLS), which converges in a handful of
 iterations and needs no external solver.
 
@@ -378,75 +439,45 @@ iterations and needs no external solver.
 
 At cull time, `score = (1 - a) * technical + a * p(keep)` with `a = 0.5` by default.
 
-## 11. Selection
+## 14. Outputs
 
-1. **Score fusion**: technical score = 0.40 sharpness + 0.25 exposure + 0.20
-   composition + 0.15 colour, optionally blended with CLIP aesthetics and the personal
-   model.
-2. **Burst-relative judgement**: each frame's subject sharpness is compared with the
-   best in its cluster, so a frame that is fine on its own but clearly softer than its
-   burst mate becomes a runner-up.
-3. **Reasons**: thresholded, documented rules produce `soft_subject`, `motion_blur`,
-   `misfocus`, `clipped_highlights`, `crushed_shadows`, `underexposed`,
-   `overexposed`, `flat_contrast`, `near_duplicate` and `burst_runner_up`.
-4. **Decision**: the top N per cluster are picks unless they carry a hard defect; close
-   runners-up without defects are `maybe`; the rest are rejects.
-5. **Portfolio (MMR)**: among picks, greedily choose
-   `argmax_i  lambda * s_i - (1 - lambda) * max_{j in S} cos(e_i, e_j)` until K frames are
-   chosen. lambda = 0.7 by default. This yields the best *and* visually distinct set, which
-   is also the storyboard for video.
-6. **Ratings and labels**: portfolio 5 stars, picks 4, maybes 3, weak rejects 2, hard
-   rejects 1; Green, Yellow and Red labels.
-
-## 12. Exports
 
 - **report.json**: config, timings, clusters and every frame's features, scores,
   decision and reasons. It is the stable interface for other tools.
 - **XMP sidecars**: valid RDF/XML with `xmp:Rating`, `xmp:Label`, `dc:subject`,
   `lr:hierarchicalSubject` and `darktable:colorlabels`, plus scores in a
-  `framecull:` namespace. Existing sidecars are merged, not replaced: foreign
+  `burstpick:` namespace. Existing sidecars are merged, not replaced: foreign
   properties survive, the old file is copied to `.xmp.bak` first, and `--dry-run` only
   reports the plan. Naming follows darktable (`IMG_1.jpg.xmp`) or Lightroom
   (`IMG_1.xmp`).
 - **gallery.html**: one file, no network. Thumbnails and focus heatmaps are embedded as
   base64. Keyboard: arrows to move, P pick, X reject, U unflag, 1-5 stars, H heatmap,
   C compare with the burst hero, F filter. "Export picks" downloads the JSON that
-  `framecull train-prefs` consumes, closing the learning loop.
+  `burstpick train-prefs` consumes, closing the learning loop.
 
-## 13. Performance budget
+The contact sheet overlays each face box coloured by state (green: eyes open and
+natural, amber: weak expression, red: blink), shows `3/3 eyes open` / `1/3 blinking`,
+the expression, motion-blur and composition scores, and toggles a rule-of-thirds grid
+(`G`) and focus heatmap (`H`).
 
-| Stage | Target per 24 MP JPEG (one CPU core) |
-| --- | --- |
-| hash (fast) | < 1 ms |
-| draft decode + resize to 1024 px | 20-40 ms |
-| quality features | 25-50 ms |
-| spectral-spatial embedding | ~1 ms |
-| cache hit (all of the above) | < 1 ms |
+## 15. Performance budget
 
-Analysis runs in a thread pool: Pillow decoding and NumPy FFT/convolution release the
-GIL, so threads scale without the pickling cost of processes.
+Target on a laptop CPU at 1024 px analysis size: full per-frame analysis (quality,
+faces, eyes, expression, hashes, embedding) under 100 ms single-threaded, scaled across
+a thread pool; a warm re-rank from the cache above 1,000 frames/s. Face analysis works on
+small crops, so its cost grows with the number of faces, not the megapixels.
 
-## 14. Design trade-offs
+## 16. Testing strategy
 
-| Decision | Alternative | Why |
-| --- | --- | --- |
-| NumPy-only vision core | OpenCV / scikit-image | One small dependency set, identical numbers on every OS, easy to audit |
-| Saliency subject model | Face / object detector | No model download; detector can plug into the same mask interface |
-| Tile focus map | Per-pixel map | Robust to noise, 100x cheaper, and the subject decision is regional anyway |
-| SQLite cache | Parquet / pickle files | Atomic, single file, concurrent readers, no pickle risk |
-| Logistic + IRLS | Gradient-boosted trees | Works from 20 labels, interpretable weights, no extra dependency |
-| MMR | k-medoids / DPP | Greedy, O(K n), tunable with one parameter, good enough for K << n |
-| Sidecars | Writing XMP into the JPEG | Never touches originals; trivially reversible |
-| ffmpeg pipe | PyAV / decord | No compiled wheel needed; ffmpeg is already on most creative machines |
-
-## 15. Testing strategy
-
-- **Physics tests** on procedural images with known ground truth: blur must reduce
-  subject sharpness monotonically, a bokeh portrait must beat a uniformly soft frame,
-  motion blur must raise anisotropy, clipping must be measured exactly.
-- **Unit tests** for every module, including cache round-trips, XMP merge and backup
-  behaviour, MMR edge cases and preference-model recovery of known weights.
-- **Integration tests** run ffmpeg end to end on a synthesised multi-shot video and the
-  CLI on a synthesised shoot.
-- CI runs ruff, ruff format, mypy (strict) and pytest on Python 3.11 and 3.12 with
-  ffmpeg installed.
+- **Unit tests** per detector on rendered faces with known eye openness, smile, mouth
+  opening, yaw and blur direction (including several skin tones).
+- **Property tests**: openness is monotone in rendered eyelid aperture; motion-blur score
+  is monotone in kernel length and ignores isotropic defocus; thirds score peaks on the
+  third line.
+- **End-to-end**: synthetic group and moving-subject bursts with exact ground truth hero
+  frames; the ranker must pick the hero and flag the blink / mid-speech / blur frames.
+- **Benchmarks** (`burstpick benchmark`): blink detection precision/recall, mid-speech
+  detection, motion-blur vs bokeh separation, burst best-frame accuracy against a naive
+  sharpest-frame baseline, throughput and cache speed-up.
+- CI runs ruff, ruff format, mypy (strict) and pytest on Python 3.11 and 3.12, plus an
+  end-to-end demo job.
