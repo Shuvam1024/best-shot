@@ -1,46 +1,77 @@
 # burstpick
 
-**Cull a shoot in seconds. Keep the frame where the eyes are sharp, not the one where the leaves are.**
+**Burst-Shot "Best Frame" & Micro-Expression Ranker. Shoot 15 frames of a group, keep the one where everyone's eyes are open.**
 
-burstpick is a local, explainable AI culling tool for photographers and videographers. Point it at a card dump and it groups bursts and near-duplicates, scores every frame for *subject* sharpness, exposure, composition and colour, picks the hero of each burst, says why every other frame lost, and writes the verdicts straight into Lightroom / darktable sidecars. Point it at a video and it splits shots, finds the sharpest well-exposed moment in each and exports full-resolution stills. Correct it a few times and it learns your taste.
+Casual photographers fire a burst at a group photo, a kid on a swing or a dog mid-jump and come home with fifteen near-identical frames: one blinking, one mid-word, one smeared by shake, one with a head cut off. burstpick groups those near-duplicates automatically and picks the single best frame of each burst, then tells you in plain words why every other frame lost ("1/3 blinking", "someone is caught mid-word", "directional motion blur").
+
+It runs locally, needs only NumPy and Pillow, and writes its verdicts into a self-contained HTML contact sheet and Lightroom / darktable sidecars.
 
 [![CI](https://github.com/Shuvam1024/burstpick/actions/workflows/ci.yml/badge.svg)](https://github.com/Shuvam1024/burstpick/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12-blue)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 
-![One burst, culled](docs/assets/burst_culling_contact_sheet.png)
+![One group burst, ranked best to worst](docs/assets/group_burst_ranking.png)
 
-## Why another culling tool?
+## Results
 
-Most "blur detectors" compute one global number, usually the variance of the Laplacian. That number is **wrong in exactly the photos people care about**: a portrait at f/1.8 has a creamy background and a small sharp face, so it scores *lower* than the frame where the autofocus grabbed the foliage behind the subject. burstpick measures sharpness where the subject is, with a focus model that knows the difference between detail, bokeh and noise.
+Measured by `burstpick benchmark` against per-frame ground truth (numbers from [`docs/assets/benchmark.json`](docs/assets/benchmark.json); see [Benchmarks](#benchmarks) for how the test shoots are built).
 
-| | naive Laplacian | burstpick |
+| Group and moving-subject bursts (12 bursts, 96 frames, 224 faces) | naive sharpness | burstpick without faces | **burstpick** |
+|---|---|---|---|
+| Picks the true best frame of the burst | 17% | 33% | **100%** |
+
+| Detector | Result |
+|---|---|
+| Face detection | precision **1.00**, recall **0.98** (F1 0.99) |
+| Blink detection (per face) | precision **1.00**, recall **1.00** |
+| Eye state, open / half-open / closed (211 frontal faces) | **98%** accurate; open eyes score 1.00 on average, blinks 0.04 |
+| Mid-word mouth detection | precision **1.00**, recall **1.00** |
+| Half-blink, per face / per burst | recall 0.60 from one frame alone, **90%** once the person's own baseline across the burst is used |
+| Motion-blur ranking (blurred vs clean frames of the same burst) | AUC **1.000** |
+
+| Scenery and portrait bursts (54 frames, 10 bursts) | naive Laplacian | **burstpick** |
 |---|---|---|
-| In-focus frame beats a back-focused one (24 scenes) | **0%** | **100%** |
-| Picks the true hero of a burst (54 frames, 10 bursts) | 30% | **100%** |
+| In-focus frame beats a back-focused one (24 scenes) | 0% | **100%** |
+| Picks the true best frame of a burst | 30% | **100%** |
 | Bursts recovered exactly (adjusted Rand index) | n/a | **1.000** |
-| Analysis speed, 768x512, 8 threads | | ~45 img/s |
-| Re-cull from cache | | ~1,800 img/s (about 40x) |
 
-Reproduce with `burstpick benchmark` (numbers from `docs/assets/benchmark.json`; synthetic ground truth, see [Benchmarks](#benchmarks)).
+![Detector accuracy](docs/assets/detector_accuracy_benchmark.png)
 
-![Bokeh-aware sharpness vs naive Laplacian](docs/assets/bokeh_vs_naive_sharpness.png)
+## How it ranks a burst
 
-## Features
+1. **Group near-duplicates.** Capture-time windows plus perceptual hashing (dHash / pHash) and an image embedding (a fast built-in spectral embedding, or torchvision / OpenCLIP when installed) are linked with union-find, then split again with average linkage so a reframed shot in the same second becomes its own group.
+2. **Find every face.** A pluggable detector finds each face and localises its eyes, brows and mouth. The default backend is pure NumPy (skin chroma in YCbCr, connected components, an elliptical head model and facial-feature evidence); OpenCV (Haar / YuNet) and MediaPipe FaceMesh backends plug in through extras.
+3. **Eyes open or blinking?** Three cues per eye, each robust to a different failure: the Eye Aspect Ratio (Soukupová & Čech, 2016) from six eyelid landmarks, the eyelid aperture measured from the eye mask, and iris / sclera contrast. The *worst* person decides a group frame, so one blink sinks it.
+4. **Is the expression natural?** Lip-corner lift, left/right symmetry, mouth opening (open without a smile is the classic mid-sentence face; open with a symmetric lift is a laugh), brow tension, squint balance and head pose, each turned into a readable reason.
+5. **Burst-relative micro-expressions.** Faces are tracked across the burst by position (no recognition). Each person's median eye openness and mouth opening form a personal baseline, so a half-blink or a passing mid-word mouth is judged against *that* person, not against a global threshold. The tracker also reports the frame each person looks best in (a composite hint).
+6. **Motion blur.** Directional gradient energy at 0, 45, 90 and 135 degrees is compared against the burst median: defocus lowers every direction together, motion blur removes one. A frame only counts as smeared if it actually lost energy along that direction, so a single crisp frame in a mostly soft burst is never mistaken for motion. Singles fall back to structure-tensor anisotropy.
+7. **Composition.** A rule-of-thirds score anchored on the faces (power points, headroom, cropped faces) blended with a saliency-based subject model for frames without people. Subject sharpness is measured where the subject is, so creamy bokeh is not punished.
+8. **Pick and explain.** Sub-scores (sharpness, eyes, expression, composition, exposure, colour) are fused, hard defects become gates, each frame gets pick / maybe / reject, a 1-5 star rating and reasons, and MMR (maximal marginal relevance) builds a portfolio that is good *and* varied.
 
-- **Bokeh-aware subject sharpness.** A per-tile focus map fuses noise-corrected gradient energy, a scale-ratio "crispness" test and high-frequency spectral energy, then weighs it by a subject map (spectral-residual saliency + colour distinctiveness + centre prior) that is deliberately independent of sharpness, so a sharp background behind a soft face is detected as **misfocus**, not rewarded.
-- **Motion-blur and defect detection** from structure-tensor anisotropy, plus zone-system exposure (clipping, under/over), contrast, rule-of-thirds composition and colour harmony.
-- **Burst and near-duplicate clustering.** Capture-time windows plus pluggable embeddings and dHash, union-find, then an average-linkage split so a reframed shot in the same second becomes its own group.
-- **Explainable decisions.** Each frame gets pick / maybe / reject, a 1-5 star rating, a colour label and reasons like `misfocus`, `motion_blur`, `clipped_highlights` or `softer_than_burst`.
-- **Portfolio selection with MMR** (maximal marginal relevance), so your top 12 are great *and* different, not 12 versions of the same pose.
-- **Learns your taste.** Correct a few picks in the gallery, export `picks.json`, and `burstpick train-prefs` fits an L2 logistic model on pointwise labels plus within-burst pairwise (Bradley-Terry) comparisons, with grouped cross-validation, and tells you in plain words what it learned ("You favor protected highlights").
-- **Non-destructive XMP sidecars** for Lightroom Classic and darktable: rating, colour label, keywords and hierarchical subjects, merged into existing sidecars (your edits are kept), written atomically with a `.xmp.bak` backup and a `--dry-run` mode.
-- **Video hero frames.** ffmpeg decode, histogram shot detection, adaptive sampling, the same quality model per shot, and full-resolution JPEG stills.
-- **Darkroom contact sheet.** One self-contained HTML file: keyboard culling (P / X / U, 0-5, arrows), focus-heatmap overlay, side-by-side compare, filters, and picks export. No server.
-- **Fast and cached.** Pure NumPy + Pillow core, threaded analysis, and a content-addressed SQLite cache (WAL, no pickle) so re-culls with new settings are nearly instant.
-- **Pluggable embeddings.** A fast spectral/colour-layout embedding by default; torchvision (ResNet-18, MobileNetV3, ConvNeXt-Tiny) or OpenCLIP when installed, including a CLIP zero-shot aesthetic score.
+~~~mermaid
+flowchart LR
+    A[Folder or video] --> B[Ingest: EXIF, content hash, ffmpeg shots]
+    B --> C{SQLite cache}
+    C -->|miss| D[Quality: focus map, subject map, motion, exposure, composition]
+    C -->|miss| F[Faces: detect, eyes, expression]
+    C -->|miss| E[Embedding + pHash/dHash]
+    E --> G[Burst + near-duplicate clustering]
+    D --> H[Selector]
+    F --> P[People: per-person burst baselines]
+    P --> H
+    G --> H
+    T[Your taste model] --> H
+    H --> I[Best frame per burst, reasons, ratings, MMR portfolio]
+    I --> J[gallery.html, report.json, XMP sidecars, video stills]
+~~~
 
-![burstpick gallery](docs/assets/gallery_screenshot.png)
+The full design, including the detector maths, cache schema and trade-offs, is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## Contact sheet
+
+Every run writes one self-contained `gallery.html` (no server, no network). Each burst is a row, best frame first. Face boxes are coloured by eye state (green open, amber half-open, red blinking), and every card shows chips such as **3/3 eyes open** or **1/3 blinking**, the expression score and the motion-blur score. Toggle the **Faces** overlay (B), the **rule-of-thirds grid** (G) or the focus heatmap (H), compare a frame with the burst's best (C), and cull from the keyboard (P / X / U, 0-5, arrows). The side panel lists every person's eye openness, expression and face sharpness.
+
+![burstpick contact sheet](docs/assets/gallery_screenshot.png)
 
 ## Quickstart
 
@@ -49,9 +80,9 @@ git clone https://github.com/Shuvam1024/burstpick.git
 cd burstpick
 python -m pip install -e .
 
-# synthesise a realistic shoot + video with ground truth, cull it, learn preferences
+# render a shoot with group bursts, blinks and mid-word mouths (with ground truth), then rank it
 burstpick demo -o burstpick-demo
-open burstpick-demo/gallery.html     # press ? for shortcuts
+open burstpick-demo/people.html      # group bursts; press ? for shortcuts
 ~~~
 
 Requires Python 3.11+. ffmpeg is needed only for video.
@@ -59,84 +90,66 @@ Requires Python 3.11+. ffmpeg is needed only for video.
 ## Usage
 
 ~~~bash
-# Cull a folder (recursive) and open the contact sheet
-burstpick cull ~/Pictures/2026-12-20-wedding -o cull-out
+# Rank every burst in a folder and open the contact sheet
+burstpick cull ~/Pictures/2026-12-20-family -o cull-out
 
-# Write ratings and labels next to the photos (preview first)
+# Landscapes or products: skip face analysis
+burstpick cull ~/Pictures/hike --no-faces
+
+# Use a stronger face backend when installed (true six-point eye contours with MediaPipe)
+burstpick cull ~/Pictures/party --faces mediapipe
+
+# Write ratings, colour labels and keywords next to the photos (preview first)
 burstpick cull ~/Pictures/shoot --xmp --dry-run
 burstpick cull ~/Pictures/shoot --xmp --xmp-style lightroom
 
-# A tighter, more diverse portfolio
-burstpick cull ~/Pictures/shoot --top 20 --diversity 0.5
+# Group with CLIP embeddings and add a CLIP aesthetic score
+burstpick cull ~/Pictures/shoot --embedding clip:ViT-B-32 --clip-aesthetic
 
-# Hero stills from a video, one per shot
+# Best frame of each shot in a video, exported as full-resolution stills
 burstpick video clip.mp4 -o clip-out --fps 4
 
 # Teach it your taste: fix picks in the gallery, press E to export picks.json, then
 burstpick train-prefs picks.json -o prefs.json
-burstpick cull ~/Pictures/next-shoot --prefs prefs.json --prefs-weight 0.5
+burstpick cull ~/Pictures/next-shoot --prefs prefs.json
 
-# Use a neural embedding for grouping (optional extras)
-burstpick cull ~/Pictures/shoot --embedding clip:ViT-B-32 --clip-aesthetic
-
-# Reproduce the benchmark and figures; inspect the cache
+# Reproduce every number and figure in this README
 burstpick benchmark -o docs/assets
-burstpick cache info
 ~~~
 
-Every run writes `report.json` (all scores, features, groups and reasons) and `gallery.html`. `--json` prints the report to stdout for scripting.
+Every run writes `report.json` with all scores, per-face eye and expression measurements, groups and reasons. `--json` prints it to stdout for scripting.
 
-### Lightroom and darktable
+### More features
 
-- **darktable** reads `IMG_0001.jpg.xmp` (the default `--xmp-style darktable`): stars, colour labels and tags appear after re-import or "read sidecar files".
-- **Lightroom Classic** reads `IMG_0001.xmp` sidecars for **RAW** files. Shoot RAW+JPEG, cull the JPEGs with `--xmp-style lightroom`, and the sidecar lands under the RAW's basename; then use *Metadata > Read Metadata from Files*. For JPEG-only shoots Lightroom keeps metadata inside the file, so use the gallery's `picks.json` instead.
-- Existing sidecars are merged: only burstpick's own keywords are replaced, everything else (develop settings, your own tags) is kept.
+- **Learns your taste.** `burstpick train-prefs` fits an L2 logistic model on your keep / reject labels plus within-burst pairwise comparisons, including the people features, and explains it in plain words ("You favor everyone's eyes wide open").
+- **Non-destructive XMP sidecars** for darktable (`IMG_0001.jpg.xmp`) and Lightroom Classic (`IMG_0001.xmp`, for RAW+JPEG shoots): rating, colour label and keywords, merged into existing sidecars with a `.xmp.bak` backup.
+- **Video.** ffmpeg decode, shot detection and the same ranking per shot.
+- **Fast re-runs.** Features, faces and embeddings are cached in a content-addressed SQLite store (WAL, no pickle), so re-ranking with new settings is about 75x faster than the first pass.
 
 ### Optional extras
 
 ~~~bash
-pip install -e ".[torch]"    # torchvision embeddings
-pip install -e ".[clip]"     # OpenCLIP embeddings + aesthetic score
-pip install -e ".[figures]"  # matplotlib, for benchmark figures
-pip install -e ".[dev]"      # tests, ruff, mypy
+pip install -e ".[opencv]"     # OpenCV Haar / YuNet face boxes
+pip install -e ".[mediapipe]"  # MediaPipe FaceMesh landmarks
+pip install -e ".[clip]"       # OpenCLIP embeddings + aesthetic score
+pip install -e ".[torch]"      # torchvision embeddings
+pip install -e ".[figures]"    # matplotlib, for benchmark figures
+pip install -e ".[dev]"        # tests, ruff, mypy
 ~~~
-
-## How it works
-
-~~~mermaid
-flowchart LR
-    A[Folder or video] --> B[Ingest: EXIF, content hash, ffmpeg shots]
-    B --> C{SQLite cache}
-    C -->|miss| D[Quality analysis: focus map, subject map, exposure, composition, colour]
-    C -->|miss| E[Embedding: spectral / torchvision / CLIP]
-    D --> F[Scores]
-    E --> G[Burst + near-duplicate clustering]
-    F --> H[Selector: hero, defects, ratings, reasons]
-    G --> H
-    P[Preference model] --> H
-    H --> I[MMR portfolio]
-    I --> J[report.json, gallery.html, XMP sidecars, video stills]
-~~~
-
-1. **Ingest** walks the folder, reads EXIF (capture time, sub-second, exposure, lens) and hashes content (size + head/tail by default, `--full-hash` for every byte).
-2. **Analysis** runs at a fixed long side (1024 px by default) in a thread pool. Features are cached by `(content hash, extractor, version)` so only new or changed files are analysed.
-3. **Grouping** links frames that are close in time *and* look alike, or that are near-duplicates regardless of time, then splits groups that are internally too different.
-4. **Selection** picks each group's hero by score, applies hard-defect rules, rates everything, and runs MMR over the picks to build the portfolio.
-5. **Export** writes the report, the gallery, sidecars and (for video) stills.
-
-The full design, including the focus physics, cache schema, trade-offs and performance budget, is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Benchmarks
 
-Real culling datasets with per-frame ground truth are rare and not redistributable, so burstpick ships a **synthetic optical shoot generator** (`burstpick.synth`): layered scenes (portraits, macro, landscapes) rendered with physically motivated disk-kernel defocus, motion blur, sensor noise, exposure errors and misfocus, with ground truth for every frame and a multi-shot video with whip pans. The benchmark runs the whole pipeline on it:
+Real burst datasets with per-frame, per-face ground truth (who blinked, who was mid-word, which frame is the keeper) are rare and not redistributable, so burstpick ships a procedural shoot generator (`burstpick.synth`). Group bursts put two to four people with varied skin tones, hair and eye colours in front of a bokeh background; each burst has exactly one keeper (everyone's eyes open, natural expressions, sharp, well framed) and every other frame carries one controlled flaw: a blink, a half-blink, a mid-word mouth, a turned head, camera shake, missed focus or weak framing. Moving-subject bursts drift a single person across the frame. Scenery bursts use layered portraits, macro and landscapes with physically motivated disk-kernel defocus, motion blur, sensor noise and exposure errors.
 
 ![Throughput and cache benchmark](docs/assets/throughput_and_cache_benchmark.png)
 
-- **Focus:** across 24 scenes, the in-focus frame ranks above soft, motion-blurred, back-focused and uniformly soft variants 100% of the time. A naive Laplacian gets the back-focused case wrong every time.
-- **Culling:** 54 JPEGs in 10 bursts are grouped perfectly (ARI 1.000) and every burst's true hero is picked.
-- **Speed:** about 80 ms per 768x512 frame per core; about 45 img/s on 8 threads; cached re-culls about 1,800 img/s. A 12 s 1280x720 clip becomes 4 shots and 4 hero stills in about half a second.
+- **Group bursts:** burstpick picks the keeper in all 12 bursts. Ranking the same frames by sharpness alone finds it in 2 of 12, and burstpick with face analysis turned off in 4 of 12, because a sharp frame with a blink still looks like a great photo to a sharpness metric.
+- **Explanations:** the injected flaw appears in the frame's reasons for 100% of blinks, mid-word mouths, turned heads and soft frames, 94% of badly framed frames, 90% of half-blinks and 82% of shaken frames.
+- **Speed (8 threads, shared machine):** about 20 img/s on 768x512 frames with face analysis, about 1,500 img/s on a cached re-run. A 12 s 1280x720 clip becomes 4 shots and 4 best stills in 0.76 s.
 
-Synthetic results are an upper bound on real-world accuracy; they prove the mechanisms, not the last few percent. Numbers vary with CPU.
+These are controlled tests: they prove each mechanism against exact ground truth, but they are an upper bound on accuracy with real faces, real lighting and real crowds. Numbers vary with CPU.
+
+![Bokeh-aware sharpness vs naive Laplacian](docs/assets/bokeh_vs_naive_sharpness.png)
 
 ## Development
 
@@ -145,13 +158,13 @@ python -m pip install -e ".[dev]"
 ruff check . && ruff format --check . && mypy src && pytest -q
 ~~~
 
-The test suite (165+ tests) covers image ops, EXIF and video ingest, the cache, every scoring signal against synthetic ground truth, clustering, the preference model, selection rules, XMP round-trips and merges, the gallery, the CLI and the benchmarks. CI runs on Python 3.11 and 3.12 with ffmpeg and finishes with an end-to-end demo whose gallery is uploaded as an artifact.
+The suite (209 tests) covers face detection and landmark localisation, eye-open and blink calibration across skin tones, expression scoring, motion-blur estimation, burst-relative people tracking, image ops, EXIF and video ingest, the cache, clustering, the preference model, selection rules, XMP round-trips, the gallery, the CLI and the benchmarks. CI runs on Python 3.11 and 3.12 with ffmpeg and finishes with an end-to-end demo whose contact sheets are uploaded as an artifact.
 
 ## Limitations
 
-- No eye or face detector: the subject model is saliency-based, so a sharp eyelash vs a sharp ear is beyond it. A detector backend would plug in next to the subject map.
-- RAW files are not decoded (JPEG, PNG, TIFF, WebP and BMP are). For RAW workflows, cull the camera JPEGs of a RAW+JPEG shoot; Lightroom-style sidecars share the RAW's basename.
-- Aesthetics beyond technical quality come from your preference model or the optional CLIP score, not from a built-in "beauty" model.
+- The default face detector is a lightweight, dependency-free model tuned for frontal and three-quarter faces at a reasonable size. For crowds, small faces or strong profiles, install the OpenCV or MediaPipe backend.
+- Expression "naturalness" is interpretable geometry (lift, symmetry, opening, brows, squint), not a learned emotion classifier; it catches the failures that ruin group photos, not subtle taste.
+- RAW files are not decoded (JPEG, PNG, TIFF, WebP and BMP are). For RAW workflows, rank the camera JPEGs of a RAW+JPEG shoot; Lightroom-style sidecars share the RAW's basename.
 
 ## License
 

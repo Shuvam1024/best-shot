@@ -62,5 +62,6 @@ jobs:
           path: |
             demo/gallery.html
             demo/video.html
+            demo/people.html
             demo/report.json
             demo/stills/
