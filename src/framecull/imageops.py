@@ -171,7 +171,13 @@ def tile_view(img: FloatArray, grid: tuple[int, int]) -> FloatArray:
 
 
 def tile_mean(img: FloatArray, grid: tuple[int, int]) -> FloatArray:
-    out: FloatArray = tile_view(img, grid).mean(axis=(2, 3), dtype=np.float64).astype(np.float32)
+    gh, gw = grid
+    h, w = img.shape[:2]
+    th, tw = h // gh, w // gw
+    if th == 0 or tw == 0:
+        raise ValueError(f"image {w}x{h} is too small for a {gw}x{gh} tile grid")
+    blocks = img[: th * gh, : tw * gw].reshape(gh, th, gw, tw)
+    out: FloatArray = blocks.mean(axis=(1, 3), dtype=np.float64).astype(np.float32)
     return out
 
 
