@@ -3,6 +3,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from best_shot import reasons as R
 from best_shot import selector as S
 from best_shot.cluster import Cluster
 from best_shot.embeddings import l2_normalize
@@ -86,9 +87,28 @@ def test_picks_per_cluster() -> None:
     assert sum(d.decision == "pick" for d in out) == 2
 
 
-def test_all_defective_cluster_has_no_pick() -> None:
-    out = S.select([feat(**SOFT), feat(**MOTION)], [Cluster(0, [0, 1], "burst")], emb(2))
-    assert all(d.decision == "reject" for d in out)
+def test_all_defective_cluster_still_names_its_best_frame() -> None:
+    # Nothing clears the bar (e.g. a backlit set), but the user still gets one frame to keep.
+    feats = [feat(**SOFT), feat(**MOTION), feat(**BLOWN)]
+    out = S.select(feats, [Cluster(0, [0, 1, 2], "burst")], emb(3))
+    assert not any(d.decision == "pick" for d in out)
+    best = [d for d in out if d.best]
+    assert len(best) == 1 and best[0].cluster_rank == 0
+    assert best[0].decision == "maybe" and best[0].label == "Yellow"
+    assert "best_available" in best[0].reasons
+    assert S.HARD_DEFECTS & set(best[0].reasons), "the keeper still says what is wrong with it"
+    assert all(d.decision == "reject" for d in out if not d.best)
+
+
+def test_every_cluster_has_exactly_one_best_frame() -> None:
+    feats = [feat(**SOFT), feat(), feat(**MOTION), feat(**BLOWN), feat(**SOFT)]
+    clusters = [Cluster(0, [0, 1, 2], "burst"), Cluster(1, [3, 4], "burst")]
+    out = S.select(feats, clusters, emb(5), S.SelectConfig(portfolio_k=0))
+    for c in clusters:
+        best = [i for i in c.members if out[i].best]
+        assert len(best) == 1
+    assert out[1].best and out[1].decision == "pick" and "best_available" not in out[1].reasons
+    assert "best_available" not in R.REASON_TEXT or R.REASON_TEXT["best_available"]
 
 
 def test_portfolio_gets_five_stars_and_ranks() -> None:
@@ -132,3 +152,130 @@ def test_fuse_scores() -> None:
     cfg = S.SelectConfig(preference_alpha=0.5, aesthetic_alpha=0.0)
     assert S.fuse_scores(0.8, None, None, cfg) == 0.8
     assert S.fuse_scores(0.8, 0.2, None, cfg) == pytest.approx(0.5)
+
+
+def test_close_call_marks_keeper_and_runner_up() -> None:
+    feats = [feat(), feat(saturation=0.41), feat(**SOFT)]
+    out = S.select(feats, [Cluster(0, [0, 1, 2], "burst")], emb(3), S.SelectConfig(portfolio_k=0))
+    best = next(d for d in out if d.best)
+    other = out[best.close_to] if best.close_to is not None else None
+    assert other is not None and other.index != best.index and other.close_to == best.index
+    assert "close_call" in best.reasons and "close_call" in other.reasons
+    assert out[2].close_to is None
+
+
+def test_losers_say_what_the_keeper_did_better() -> None:
+    feats = [feat(), feat(mean_luma=0.2, dynamic_range=0.45)]
+    out = S.select(feats, [Cluster(0, [0, 1], "burst")], emb(2), S.SelectConfig(portfolio_k=0))
+    assert out[0].best
+    assert "darker_than_keeper" in out[1].reasons or "underexposed" in out[1].reasons
+    assert R.KEEPER_REASONS & set(out[0].reasons)
+
+
+def _animal(**over: float) -> dict[str, float]:
+    return feat(**{"category_code": 1.0, "region_sharpness": 0.8, "region_edge_cut": 0.0, **over})
+
+
+def test_animal_softness_and_edge_cut_are_judged_in_the_set() -> None:
+    feats = [_animal(), _animal(region_sharpness=0.3), _animal(region_edge_cut=1.0)]
+    out = S.select(feats, [Cluster(0, [0, 1, 2], "burst")], emb(3), S.SelectConfig(portfolio_k=0))
+    assert out[0].best
+    assert "soft_animal" in out[1].reasons
+    assert "subject_cut_by_edge" in out[2].reasons
+    assert out[1].score < out[0].score and out[2].score < out[0].score
+
+
+def test_tilted_horizon_loses_to_a_level_one() -> None:
+    def scene(tilt: float) -> dict[str, float]:
+        return feat(category_code=2.0, horizon_tilt=tilt, horizon_strength=0.5)
+
+    out = S.select(
+        [scene(2.5), scene(0.2), scene(-15.0)],
+        [Cluster(0, [0, 1, 2], "burst")], emb(3), S.SelectConfig(portfolio_k=0),
+    )  # fmt: skip
+    assert out[1].best
+    assert "tilted_horizon" in out[0].reasons
+    assert "tilted_horizon" not in out[2].reasons  # a strong diagonal, not a slipped horizon
+
+
+def test_every_reason_has_plain_text_and_every_keeper_says_why() -> None:
+    rng = np.random.default_rng(3)
+    knobs = [SOFT, MOTION, MISFOCUS, BLOWN, {"mean_luma": 0.1, "dynamic_range": 0.2}, {}]
+    for trial in range(30):
+        n = int(rng.integers(1, 7))
+        feats = [
+            feat(**knobs[int(rng.integers(len(knobs)))], thirds_alignment=float(rng.random()),
+                 saturation=float(rng.random()))
+            for _ in range(n)
+        ]  # fmt: skip
+        out = S.select(feats, [Cluster(0, list(range(n)), "burst")], emb(n, trial))
+        assert sum(d.best for d in out) == 1
+        for d in out:
+            assert all(r in R.REASON_TEXT for r in d.reasons), d.reasons
+        keeper = next(d for d in out if d.best)
+        assert R.KEEPER_REASONS & set(keeper.reasons)
+        assert ("only_frame" in keeper.reasons) == (
+            n == 1 and "best_available" not in keeper.reasons
+        )
+        assert R.sentence(keeper.reasons, True).startswith("Kept")
+
+
+def test_unknown_eyes_are_never_called_open() -> None:
+    f = feat(n_faces=1.0, eyes_unknown_count=1.0, eyes_open_min=1.0, eyes_open_mean=1.0)
+    for k in ("blink_count", "half_open_count", "mid_speech_count", "yaw_max", "face_cropped"):
+        f.setdefault(k, 0.0)
+    f["face_composition"] = 0.8
+    reasons = S.people_reasons(f, S.FrameAdjust(), None)
+    assert "eyes_unknown" in reasons and "all_eyes_open" not in reasons
+
+
+def test_a_set_is_scored_one_way_even_when_a_face_is_missed() -> None:
+    people = {"n_faces": 1.0, "eyes_open_mean": 0.95, "eyes_open_min": 0.95, "blink_count": 0.0,
+              "half_open_count": 0.0, "expression_mean": 0.7, "expression_min": 0.7, "smile_mean": 0.3,
+              "mouth_open_max": 0.1, "mid_speech_count": 0.0, "yaw_max": 0.1, "face_sharpness_min": 0.8,
+              "face_sharpness_mean": 0.8, "face_composition": 0.8, "face_cropped": 0.0,
+              "eyes_unknown_count": 0.0, "category_code": 0.0}  # fmt: skip
+    missed = {**people, "n_faces": 0.0}
+    f = S.scoring_features(missed, True)
+    assert f["n_faces"] == 1.0 and f["eyes_unknown_count"] == 1.0 and f["eyes_open_min"] < 0.95
+    assert S.scoring_features({**people, "category_code": 1.0}, True)["n_faces"] == 0.0
+    assert S.scoring_features(people, False) is people
+    assert S.scoring_features({**missed, "set_face_share": 0.25}, True)["n_faces"] == 0.0
+
+
+def test_weak_set_prefers_a_keeper_without_a_hard_defect() -> None:
+    # A clean but low-scoring frame beats a higher-scoring blown-out one.
+    feats = [
+        feat(**BLOWN, thirds_alignment=1.0),
+        feat(thirds_alignment=0.0, visual_balance=0.0, saturation=0.0),
+    ]
+    cfg = S.SelectConfig(portfolio_k=0, min_pick_score=0.99)
+    out = S.select(feats, [Cluster(0, [0, 1], "burst")], emb(2), cfg)
+    assert out[1].best and "best_available" in out[1].reasons
+
+
+def test_weak_single_frame_is_not_also_called_the_only_frame() -> None:
+    out = S.select([feat(**SOFT)], [Cluster(0, [0], "single")], emb(1))
+    assert "best_available" in out[0].reasons and "only_frame" not in out[0].reasons
+
+
+def test_the_keeper_leads_its_set_ranking() -> None:
+    feats = [
+        feat(**BLOWN, thirds_alignment=1.0),
+        feat(thirds_alignment=0.0, visual_balance=0.0, saturation=0.0),
+        feat(**SOFT),
+    ]
+    cfg = S.SelectConfig(portfolio_k=0, min_pick_score=0.99)
+    out = S.select(feats, [Cluster(0, [0, 1, 2], "burst")], emb(3), cfg)
+    assert out[1].best and out[1].cluster_rank == 0
+    assert sorted(d.cluster_rank for d in out) == [0, 1, 2]
+
+
+def test_jpeg_quality_is_compared_among_jpegs_only() -> None:
+    feats = [feat(jpeg_quality=-1.0), feat(jpeg_quality=20.0)]
+    out = S.objective_reasons(feats, [0, 1])
+    assert out[1] == ["jpeg_artifacts"] and out[0] == []
+    assert S.objective_reasons([feat(jpeg_quality=85.0), feat(jpeg_quality=70.0)], [0, 1]) == {
+        0: [],
+        1: [],
+    }

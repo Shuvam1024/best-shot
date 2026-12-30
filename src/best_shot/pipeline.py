@@ -27,7 +27,7 @@ from PIL import Image
 
 from . import __version__
 from .cache import FeatureCache
-from .category import Category, frame_category, set_category
+from .category import Category, frame_category, set_category, subject_box
 from .cluster import Cluster, ClusterConfig, cluster_frames
 from .embeddings import (
     EmbeddingBackend,
@@ -38,7 +38,7 @@ from .embeddings import (
     phash,
 )
 from .faces import FACES_VERSION, FaceBackend, resolve_face_backend
-from .imageops import ByteArray, FloatArray, fit_size
+from .imageops import ByteArray, FloatArray, fit_size, luma, to_float
 from .ingest import (
     FrameRecord,
     HashMode,
@@ -48,11 +48,13 @@ from .ingest import (
     ingest_video,
     load_image,
 )
+from .objective import edge_cut, horizon_tilt, jpeg_quality, region_sharpness
 from .objects import Subject, resolve_subject_detector
 from .people import NO_PEOPLE, PeopleReport, analyze_people
 from .preference import PreferenceModel
 from .quality import FEATURE_NAMES, QUALITY_VERSION, analyze, features_to_vector, vector_to_features
-from .selector import REASON_TEXT, FrameDecision, SelectConfig, select
+from .reasons import REASON_TEXT, sentence
+from .selector import FrameDecision, SelectConfig, select
 from .xmp import SidecarResult, SidecarStyle, XmpUpdate, write_sidecar
 
 Progress = Callable[[str, int, int], None]
@@ -132,6 +134,21 @@ class CullResult:
         return {"frames": len(self.frames), "clusters": len(self.clusters), "pick": c["pick"],
                 "maybe": c["maybe"], "reject": c["reject"], "portfolio": len(self.portfolio)}  # fmt: skip
 
+    def _close_id(self, f: FrameResult) -> str | None:
+        c = f.decision.close_to
+        return None if c is None else self.frames[c].record.id
+
+    def keepers(self) -> dict[int, FrameResult]:
+        """The one frame each set keeps, by cluster id."""
+        return {f.decision.cluster: f for f in self.frames if f.decision.best}
+
+    def why(self, f: FrameResult) -> str:
+        """One plain-English line: why this frame was kept, or what it lost to and why."""
+        keeper = self.keepers().get(f.decision.cluster)
+        name = keeper.record.id if keeper is not None and keeper is not f else None
+        shared = keeper.decision.reasons if keeper is not None else []
+        return sentence(f.decision.reasons, f.decision.best, name, keeper_reasons=shared)
+
     def reason_counts(self) -> dict[str, int]:
         return dict(Counter(r for f in self.frames for r in f.decision.reasons).most_common())
 
@@ -162,7 +179,10 @@ class CullResult:
                 for c in self.clusters
             ],
             "skipped": [{"path": str(p), "error": e} for p, e in self.skipped],
-            "frames": [_frame_dict(f, self.clusters) for f in self.frames],
+            "frames": [
+                {**_frame_dict(f, self.clusters), "why": self.why(f), "close_to": self._close_id(f)}
+                for f in self.frames
+            ],
         }
         if self.video is not None:
             info = self.video.info
@@ -190,6 +210,7 @@ def _frame_dict(f: FrameResult, clusters: Sequence[Cluster]) -> dict[str, Any]:
         "cluster": d.cluster,
         "cluster_kind": clusters[d.cluster].kind,
         "cluster_rank": d.cluster_rank,
+        "best": d.best,
         "decision": d.decision,
         "rating": d.rating,
         "label": d.label,
@@ -414,12 +435,50 @@ def _finish(
     )
     timings["cluster"] = time.perf_counter() - t
     t = time.perf_counter()
+    add_objective_features(analyses, clusters, records)
     people = [a.people for a in analyses] if cfg.use_faces else None
     decisions = select(
         [a.features for a in analyses], clusters, emb, cfg.select, preference, aesthetic, people
     )
     timings["select"] = time.perf_counter() - t
     return clusters, decisions
+
+
+CATEGORY_CODE: dict[Category, float] = {"people": 0.0, "animal": 1.0, "scene": 2.0}
+
+
+def add_objective_features(
+    analyses: Sequence[FrameAnalysis],
+    clusters: Sequence[Cluster],
+    records: Sequence[FrameRecord] | None = None,
+) -> None:
+    """Category, subject-region focus, subject edge cuts and horizon tilt, per set.
+
+    Every frame in a set is judged as the set's category, so a dog that leaves the frame in
+    one shot is still judged against the dog in the others.
+    """
+    for c in clusters:
+        cat = set_category([analyses[m].category for m in c.members])
+        with_faces = sum(1 for m in c.members if analyses[m].features.get("n_faces", 0.0) >= 1)
+        face_share = with_faces / max(1, len(c.members))
+        for m in c.members:
+            a = analyses[m]
+            faces = [fa.detection.box for fa in a.people.faces] if a.people else []
+            box = subject_box(cat, faces, a.subjects)
+            feats = a.features
+            feats["category_code"] = CATEGORY_CODE[cat]
+            feats["set_face_share"] = face_share
+            feats["region_sharpness"] = region_sharpness(a.focus_map, box)
+            feats["region_edge_cut"] = float(cat == "animal" and edge_cut(box))
+            tilt, strength = 0.0, 0.0
+            if cat == "scene":
+                thumb = np.asarray(Image.open(io.BytesIO(a.thumb_jpeg)).convert("RGB"))
+                tilt, strength = horizon_tilt(luma(to_float(thumb)))
+            feats["horizon_tilt"], feats["horizon_strength"] = tilt, strength
+            src = records[m].source if records is not None else None
+            still = records is not None and records[m].kind != "video"
+            is_file = still and isinstance(src, Path) and src.is_file()
+            feats["jpeg_quality"] = jpeg_quality(src) if is_file and src is not None else -1.0
 
 
 def cull_photos(

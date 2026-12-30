@@ -42,12 +42,20 @@ PEOPLE_FEATURE_NAMES: tuple[str, ...] = (
     "face_sharpness_mean",
     "face_composition",
     "face_cropped",
+    "eyes_unknown_count",
 )
+
+# When the eyes can't be judged, say so instead of guessing open or closed.
+MIN_EYE_FACE_PX = 40  # face height (analysis pixels) below which eyes are too small to read
+PROFILE_YAW = 0.8  # |yaw| (-1..1) beyond which the far eye is hidden
+SUNGLASS_DARK = 0.45  # eye patch mean luma relative to the face's median luma
+SUNGLASS_FLAT = 0.05  # and its luma spread: dark lenses are dark and flat
 NO_PEOPLE: dict[str, float] = {
     "n_faces": 0.0, "eyes_open_mean": 1.0, "eyes_open_min": 1.0, "blink_count": 0.0,
     "half_open_count": 0.0, "expression_mean": 0.0, "expression_min": 0.0, "smile_mean": 0.0,
     "mouth_open_max": 0.0, "mid_speech_count": 0.0, "yaw_max": 0.0, "face_sharpness_min": 0.0,
     "face_sharpness_mean": 0.0, "face_composition": 0.0, "face_cropped": 0.0,
+    "eyes_unknown_count": 0.0,
 }  # fmt: skip
 
 
@@ -61,6 +69,7 @@ class FaceAnalysis:
     sharpness: float
     focus: float
     grad_energy: list[float]
+    eyes_unknown: str = ""  # "", "small", "profile" or "sunglasses"
 
     @property
     def blinking(self) -> bool:
@@ -86,6 +95,7 @@ class FaceAnalysis:
             "sharpness": round(self.sharpness, 4),
             "focus": round(self.focus, 5),
             "grad_energy": [float(f"{v:.6g}") for v in self.grad_energy],
+            "eyes_unknown": self.eyes_unknown,
         }
 
     @classmethod
@@ -99,6 +109,7 @@ class FaceAnalysis:
             float(d["sharpness"]),
             float(d["focus"]),
             [float(v) for v in d["grad_energy"]],
+            str(d.get("eyes_unknown", "")),
         )
 
 
@@ -151,6 +162,35 @@ def face_focus(focus_map: FloatArray | None, box: tuple[float, float, float, flo
     return float(np.quantile(tiles, 0.75)) if tiles.size else 0.0
 
 
+def eyes_unknown_reason(
+    det: FaceDetection, gray: FloatArray, fx0: int, fy0: int, W: int, H: int
+) -> str:
+    """Why this face's eyes can't be judged ("" when they can); gray is the face crop."""
+    if det.box[3] * H < MIN_EYE_FACE_PX:
+        return "small"
+    if abs(det.yaw) >= PROFILE_YAW:
+        return "profile"
+    face_luma = float(np.median(gray)) if gray.size else 0.0
+    patches = []
+    for e in (det.left_eye, det.right_eye):
+        if not e.visible:
+            continue
+        x0, y0, x1, y1 = _px(e.box, fx0, fy0, W, H)
+        patch = gray[max(0, y0) : max(0, y1), max(0, x0) : max(0, x1)]
+        if patch.size >= 9:
+            patches.append(patch)
+    if (
+        patches
+        and face_luma > 0.05
+        and all(
+            float(p.mean()) < SUNGLASS_DARK * face_luma and float(p.std()) < SUNGLASS_FLAT
+            for p in patches
+        )
+    ):
+        return "sunglasses"
+    return ""
+
+
 def analyze_face(
     rgb: FloatArray, det: FaceDetection, focus_map: FloatArray | None = None
 ) -> FaceAnalysis:
@@ -176,6 +216,10 @@ def analyze_face(
         for e, blink in zip((det.left_eye, det.right_eye), blinks, strict=True)
     ]
     openness = face_openness(eyes[0], eyes[1])
+    gray = luma(crop)
+    unknown = eyes_unknown_reason(det, gray, fx0, fy0, W, H)
+    if unknown:
+        openness = None
     if det.mouth.visible:
         mouth = measure_mouth(
             cues, _px(det.mouth.box, fx0, fy0, W, H), lms(det.mouth.landmarks), mesh
@@ -188,13 +232,12 @@ def analyze_face(
         if b is not None and e.visible
     ]
     expr = score_expression(mouth, openness, det.yaw, float(np.mean(gaps)) if gaps else None)
-    gray = luma(crop)
     energy = (
         directional_energy(gray, noise_sigma(gray)).tolist() if min(gray.shape) >= 8 else [0.0] * 4
     )
     focus = face_focus(focus_map, det.box)
     sharp = _sigmoid((focus - SHARP_CENTER) / SHARP_SCALE)
-    return FaceAnalysis(det, eyes[0], eyes[1], expr, openness, sharp, focus, energy)
+    return FaceAnalysis(det, eyes[0], eyes[1], expr, openness, sharp, focus, energy, unknown)
 
 
 def people_features(faces: Sequence[FaceAnalysis]) -> dict[str, float]:
@@ -228,6 +271,7 @@ def people_features(faces: Sequence[FaceAnalysis]) -> dict[str, float]:
         "face_sharpness_mean": float(np.mean(sh)),
         "face_composition": comp,
         "face_cropped": float(cropped),
+        "eyes_unknown_count": float(g.unknown),
     }
 
 

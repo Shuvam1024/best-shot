@@ -54,31 +54,40 @@ GATES: Mapping[str, float] = {
     "face_motion_blur": 0.6,
     "soft_face": 0.75,
     "face_cropped": 0.85,
+    "soft_animal": 0.75,
+    "subject_cut_by_edge": 0.85,
+    "tilted_horizon": 0.9,
+    "face_not_found": 0.8,
+    "jpeg_artifacts": 0.7,
 }
-REASON_TEXT: dict[str, str] = {
-    "soft_subject": "subject is not in sharp focus",
-    "motion_blur": "directional motion blur (camera shake or subject movement)",
-    "misfocus": "focus landed behind or in front of the subject",
-    "clipped_highlights": "highlights are blown out",
-    "crushed_shadows": "shadows are crushed to black",
-    "underexposed": "frame is too dark",
-    "overexposed": "frame is too bright",
-    "flat_contrast": "low contrast / hazy tones",
-    "near_duplicate": "near-identical to the chosen frame",
-    "burst_runner_up": "a better frame of the same moment exists",
-    "softer_than_burst": "noticeably softer than the sharpest frame in its burst",
-    "low_score": "below the keep threshold",
-    "all_eyes_open": "everyone's eyes are open",
-    "natural_smile": "natural, symmetric expressions",
-    "blink_detected": "someone is blinking",
-    "half_blink": "someone's eyes are half closed",
-    "mid_speech_mouth": "someone is caught mid-word",
-    "turned_away": "someone is turned away from the camera",
-    "face_motion_blur": "a face is motion-blurred",
-    "soft_face": "a face is softer than in the rest of the burst",
-    "face_cropped": "a face is cut off by the frame edge",
-    "weak_composition": "framing misses the rule of thirds / headroom",
-}
+JPEG_POOR = 50.0  # estimated JPEG quality below this shows blocking and ringing
+JPEG_WORSE = 20.0  # and this far below the best copy in the set
+
+# Animal and scene checks (features added by the pipeline; absent means "not measured").
+SOFT_ANIMAL_REL = 0.7  # animal-box focus below this share of the set's sharpest
+HORIZON_STRENGTH = 0.3  # share of edge energy on the line before it counts as a horizon
+HORIZON_MIN_DEG, HORIZON_MAX_DEG = 0.7, 8.0  # beyond 8 degrees a line is a diagonal, not a slip
+HORIZON_WORSE_DEG = 1.0  # tilted this much more than the levellest frame in the set
+# Close calls: keeper and runner-up closer than this share of the set's score spread.
+CLOSE_CALL_SD = 0.3
+CLOSE_CALL_MIN = 0.01
+COMPARE_MIN = 0.1  # sub-score gap before a loser is called worse than the keeper on it
+COMPARE_KEYS: tuple[tuple[str, str, frozenset[str]], ...] = (
+    ("sharpness", "softer_than_keeper",
+     frozenset({"soft_subject", "motion_blur", "misfocus", "soft_face", "face_motion_blur",
+                "soft_animal", "softer_than_burst"})),
+    ("eyes", "eyes_less_open_than_keeper",
+     frozenset({"blink_detected", "half_blink", "eyes_unknown"})),
+    ("expression", "weaker_expression_than_keeper", frozenset({"mid_speech_mouth", "turned_away"})),
+    ("exposure", "exposure", frozenset({"underexposed", "overexposed", "clipped_highlights"})),
+    ("composition", "weaker_framing_than_keeper",
+     frozenset({"weak_composition", "face_cropped", "subject_cut_by_edge", "tilted_horizon"})),
+)  # fmt: skip
+STRENGTH_CODES: Mapping[str, str] = {
+    "sharpness": "sharpest_in_set", "eyes": "best_eyes_in_set",
+    "expression": "best_expression_in_set", "exposure": "best_exposure_in_set",
+    "composition": "best_framing_in_set",
+}  # fmt: skip
 
 
 @dataclass(frozen=True)
@@ -114,6 +123,8 @@ class FrameDecision:
     cluster_rank: int = 0
     people_notes: list[str] = field(default_factory=list)
     eyes_label: str = ""
+    best: bool = False
+    close_to: int | None = None
 
 
 def defects(f: Mapping[str, float], s: Mapping[str, float], people: bool = False) -> list[str]:
@@ -152,11 +163,15 @@ def people_reasons(
     if f.get("n_faces", 0.0) < 1:
         return []
     out: list[str] = []
+    if f.get("face_not_found", 0.0) > 0:
+        out.append("face_not_found")
     if f["blink_count"] > 0:
         out.append("blink_detected")
     if f["half_open_count"] > 0 or "half_blink" in adj.reasons:
         out.append("half_blink")
-    if f["blink_count"] == 0 and "half_blink" not in out:
+    if f.get("eyes_unknown_count", 0.0) > 0:
+        out.append("eyes_unknown")
+    elif f["blink_count"] == 0 and "half_blink" not in out:
         out.append("all_eyes_open")
     if f["mid_speech_count"] > 0 or "mid_speech_mouth" in adj.reasons:
         out.append("mid_speech_mouth")
@@ -178,6 +193,103 @@ def people_reasons(
     ):
         out.append("natural_smile")
     return out
+
+
+# A people set's frame where no face was found is scored as a people frame whose face was
+# lost, not as a landscape: otherwise a missed detection in one near-identical frame skips
+# every people check and wins by default. In real sets a lost face nearly always means
+# blur, a turned head or an occlusion, so it costs about as much as a mid-word mouth.
+MISSING_FACE: Mapping[str, float] = {
+    "n_faces": 1.0, "eyes_open_mean": 0.5, "eyes_open_min": 0.5, "blink_count": 0.0,
+    "half_open_count": 0.0, "expression_mean": 0.3, "expression_min": 0.3, "smile_mean": 0.0,
+    "mouth_open_max": 0.0, "mid_speech_count": 0.0, "yaw_max": 0.0, "face_composition": 0.5,
+    "face_cropped": 0.0, "eyes_unknown_count": 1.0, "face_not_found": 1.0,
+}  # fmt: skip
+
+
+FACE_SET_SHARE = 0.5
+
+
+def scoring_features(f: Mapping[str, float], use_people: bool) -> Mapping[str, float]:
+    """Score every frame of a set the same way: as people only when the set is people."""
+    code = f.get("category_code")
+    if code is None or not use_people:
+        return f
+    # Faces in under half the set are more likely false detections or distant people than
+    # the subject: judge the set as images.
+    if code != 0.0 or f.get("set_face_share", 1.0) < FACE_SET_SHARE:
+        return {**f, "n_faces": 0.0}
+    if f.get("n_faces", 0.0) < 1:
+        return {**f, **MISSING_FACE}
+    return f
+
+
+def objective_reasons(
+    features: Sequence[Mapping[str, float]], members: Sequence[int]
+) -> dict[int, list[str]]:
+    """Animal focus, subject edge cuts and tilted horizons, judged within one set."""
+    out: dict[int, list[str]] = {i: [] for i in members}
+    sharp = {i: features[i].get("region_sharpness", -1.0) for i in members}
+    best = max((v for v in sharp.values() if v > 0), default=0.0)
+    lines: dict[int, float] = {}
+    for i in members:
+        f = features[i]
+        code = f.get("category_code", -1.0)
+        if code == 1.0:
+            if len(members) > 1 and best > 0 and 0 <= sharp[i] < SOFT_ANIMAL_REL * best:
+                out[i].append("soft_animal")
+            if f.get("region_edge_cut", 0.0) >= 1.0:
+                out[i].append("subject_cut_by_edge")
+        if code == 2.0 and f.get("horizon_strength", 0.0) >= HORIZON_STRENGTH:
+            lines[i] = abs(f.get("horizon_tilt", 0.0))
+    qualities = {i: q for i in members if (q := features[i].get("jpeg_quality", -1.0)) > 0}
+    best_q = max(qualities.values(), default=-1.0)
+    for i, q in qualities.items():
+        if q < JPEG_POOR and (len(qualities) == 1 or best_q - q >= JPEG_WORSE):
+            out[i].append("jpeg_artifacts")
+    if len(lines) >= 2:
+        level = min(lines.values())
+        for i, tilt in lines.items():
+            if HORIZON_MIN_DEG <= tilt <= HORIZON_MAX_DEG and tilt - level >= HORIZON_WORSE_DEG:
+                out[i].append("tilted_horizon")
+    return out
+
+
+def compare_to_keeper(
+    sub: Mapping[str, float],
+    keep: Mapping[str, float],
+    f: Mapping[str, float],
+    kf: Mapping[str, float],
+    reasons: Sequence[str],
+) -> list[str]:
+    """Why a frame lost on the scores the keeper beat it on (at most two, biggest gap first)."""
+    gaps: list[tuple[float, str]] = []
+    for key, code, covered in COMPARE_KEYS:
+        if key not in sub or key not in keep or covered.intersection(reasons):
+            continue
+        if key == "eyes" and kf.get("eyes_unknown_count", 0.0) > 0:
+            continue  # can't say the keeper's eyes are more open if they couldn't be read
+        gap = keep[key] - sub[key]
+        if gap >= COMPARE_MIN:
+            if code == "exposure":
+                darker = f.get("mean_luma", 0.5) < kf.get("mean_luma", 0.5)
+                code = "darker_than_keeper" if darker else "brighter_than_keeper"
+            gaps.append((gap, code))
+    return [c for _, c in sorted(gaps, reverse=True)[:2]]
+
+
+def keeper_strengths(
+    sub: Sequence[Mapping[str, float]], k: int, members: Sequence[int]
+) -> list[str]:
+    """What the keeper does best in its set; "best_balance" when it leads on nothing alone."""
+    if len(members) < 2:
+        return ["only_frame"]
+    out: list[str] = []
+    for key, code in STRENGTH_CODES.items():
+        others = [sub[i][key] for i in members if i != k and key in sub[i]]
+        if key in sub[k] and others and sub[k][key] - max(others) >= 0.05:
+            out.append(code)
+    return out or ["best_balance"]
 
 
 def frame_scores(
@@ -222,7 +334,18 @@ def burst_motion_scores(
 ) -> dict[int, float]:
     """Motion blur per frame: burst-relative directional energy for bursts of 6+ frames."""
     if len(members) < MIN_BURST_REFERENCE:
-        return {i: single_frame_motion(features[i]) for i in members}
+        single = {i: single_frame_motion(features[i]) for i in members}
+        if len(members) < 2:
+            return single
+        # Without a burst reference, structure in the scene itself (bark, railings, waves)
+        # reads as streaking. Within a set, only count it on a frame that is also softer
+        # than the set's sharpest: real motion blur always costs sharpness.
+        best = max(max(features[i]["subject_sharpness"] for i in members), 1e-6)
+        return {
+            i: single[i]
+            * float(np.clip((1.0 - features[i]["subject_sharpness"] / best) / 0.3, 0, 1))
+            for i in members
+        }
     e = np.array([[features[i][k] for k in GRAD_KEYS] for i in members], dtype=np.float64)
     # Compare the *shape* of each frame's directional energy (normalised to sum 1):
     # defocus, exposure and contrast scale all four directions together and leave the
@@ -314,18 +437,21 @@ def select(
     bursts: dict[int, BurstPeople] = {}
     for c in clusters:
         motion = burst_motion_scores(features, c.members)
+        extra = objective_reasons(features, c.members)
         if cfg.use_people and people is not None:
             bp = burst_relative(c.members, {i: reports[i] for i in c.members})
             bursts[c.id] = bp
             for i in c.members:
                 adjusts[i] = bp.adjust[i]
         for i in c.members:
-            has_people = cfg.use_people and features[i].get("n_faces", 0.0) >= 1
-            s = frame_scores(features[i], motion[i], adjusts[i], cfg)
-            r = defects(features[i], s, has_people)
+            f = scoring_features(features[i], cfg.use_people)
+            has_people = cfg.use_people and f.get("n_faces", 0.0) >= 1
+            s = frame_scores(f, motion[i], adjusts[i], cfg)
+            r = defects(f, s, has_people)
             if has_people:
-                r += people_reasons(features[i], adjusts[i], reports[i])
-            gate = float(np.prod([cfg.gates.get(x, 1.0) for x in r])) if has_people else 1.0
+                r += people_reasons(f, adjusts[i], reports[i])
+            r += extra[i]
+            gate = float(np.prod([cfg.gates.get(x, 1.0) for x in r]))
             s["gate"] = gate
             sub[i] = s
             reasons_of[i] = r
@@ -378,6 +504,52 @@ def select(
                 people_notes=list(adjusts[i].person_notes),
                 eyes_label=rep.eyes_label if rep is not None and rep.faces else "",
             )  # fmt: skip
+        if ranked:
+            # Every set names one frame to keep, even when none clears the bar (a backlit
+            # burst, a set that is all soft). It stays Yellow and keeps its defect reasons.
+            # With no pick, prefer the best frame without a hard defect (blur, blown or
+            # crushed exposure) over a higher-scoring one that has one.
+            clean = [i for i in ranked if not HARD_DEFECTS.intersection(reasons_of[i])]
+            keeper = decisions[picks[0] if picks else (clean or ranked)[0]]
+            keeper.best = True
+            if not picks:
+                keeper.decision, keeper.label, keeper.rating = "maybe", LABELS["maybe"], 3
+                keeper.reasons = [x for x in keeper.reasons if x != "low_score"]
+                keeper.reasons.append("best_available")
+            k = keeper.index
+            strengths = keeper_strengths(sub, k, c.members)
+            if "best_available" in keeper.reasons:
+                strengths = [x for x in strengths if x != "only_frame"]
+            keeper.reasons += [x for x in strengths if x not in keeper.reasons]
+            if keeper.cluster_rank:  # the keeper leads its set's ranking
+                for i in c.members:
+                    if decisions[i].cluster_rank < keeper.cluster_rank:
+                        decisions[i].cluster_rank += 1
+                keeper.cluster_rank = 0
+            weak_set = "best_available" in keeper.reasons
+            runner = next(
+                (
+                    i
+                    for i in ranked
+                    if i != k and (weak_set or not HARD_DEFECTS.intersection(decisions[i].reasons))
+                ),
+                None,
+            )
+            if runner is not None:
+                fs = np.array([final[i] for i in c.members])
+                spread = (
+                    1.4826 * float(np.median(np.abs(fs - np.median(fs)))) if len(fs) >= 3 else 0.0
+                )
+                if final[k] - final[runner] < max(CLOSE_CALL_SD * spread, CLOSE_CALL_MIN):
+                    for a, b in ((k, runner), (runner, k)):
+                        decisions[a].close_to = b
+                        decisions[a].reasons.append("close_call")
+            for i in c.members:
+                if i != k:
+                    d = decisions[i]
+                    d.reasons += compare_to_keeper(
+                        sub[i], sub[k], features[i], features[k], d.reasons
+                    )
         hint = bursts[c.id].composite_hint if c.id in bursts else None
         if hint and picks:
             decisions[picks[0]].people_notes.append("composite hint: " + hint)

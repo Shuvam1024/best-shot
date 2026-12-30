@@ -46,7 +46,9 @@ Box = tuple[float, float, float, float]  # x, y, w, h
 Pt = tuple[float, float]
 BoolArray = NDArray[np.bool_]
 
-FACES_VERSION = "f1"
+FACES_VERSION = "f3"
+# Eyes sit about this far either side of the face axis (radians); see mesh_yaw.
+MESH_EYE_ANGLE = float(np.radians(20.0))
 # Skin chroma box (BT.601 full range). Chroma is largely independent of skin tone;
 # luma is only used as a floor so deep shadows and black hair are excluded.
 SKIN_CB = (77.0, 127.0)
@@ -656,6 +658,20 @@ def _region(pts: NDArray[np.float64], pad: float) -> Box:
     return (float(x0 - pad * w), float(y0 - 0.5 * w), float(w * (1 + 2 * pad)), float(w))
 
 
+def mesh_yaw(left_eye: NDArray[np.float64], right_eye: NDArray[np.float64]) -> float:
+    """Head yaw in -1..1 from how foreshortened each eye is (image-left eye, image-right eye).
+
+    On a round head with the eyes at +/-a from the face axis, turning by t gives an
+    eye-width asymmetry (wl - wr) / (wl + wr) = tan(t) * tan(a). Solving for t and
+    dividing by 90 degrees gives 0 frontal, 0.5 at three-quarter view and 1 in profile.
+    Negative when the image-left eye is the far one.
+    """
+    wl = float(np.ptp(left_eye[:, 0]))
+    wr = float(np.ptp(right_eye[:, 0]))
+    asym = (wl - wr) / max(wl + wr, 1e-9)
+    return float(np.arctan(asym / np.tan(MESH_EYE_ANGLE)) / (np.pi / 2))
+
+
 def mesh_to_detection(
     pts: NDArray[np.float64],
     backend: str = "mediapipe",
@@ -673,9 +689,7 @@ def mesh_to_detection(
     m = pts[list(_MESH_MOUTH)]
     if m[0, 0] > m[2, 0]:
         m = m[[2, 1, 0, 3]]
-    nose, lc, rc = pts[1], pts[234], pts[454]
-    span = max(float(rc[0] - lc[0]), 1e-6)
-    yaw = float(np.clip(((nose[0] - lc[0]) / span - 0.5) * 2.5, -1.0, 1.0))
+    yaw = mesh_yaw(a, b)
     brow_l, brow_r = sorted((pts[_MESH_BROWS[0]], pts[_MESH_BROWS[1]]), key=lambda p: p[0])
     return FaceDetection(
         box=(float(x0), float(y0), float(x1 - x0), float(y1 - y0)),

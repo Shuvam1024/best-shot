@@ -30,6 +30,7 @@ EAR_CENTER = 0.175
 EAR_SCALE = 0.03
 CLOSED_BELOW = 0.3
 HALF_OPEN_BELOW = 0.6
+UNKNOWN_OPENNESS = 0.75  # group openness when no eye could be read
 
 
 @dataclass
@@ -149,20 +150,26 @@ class GroupEyes:
     min_open: float
     blinking: int
     half_open: int
+    unknown: int = 0
 
     @property
     def label(self) -> str:
         if self.n_faces == 0:
             return "no faces"
+        if self.unknown == self.n_faces:
+            return "eyes unknown"
+        tail = f", {self.unknown} unknown" if self.unknown else ""
         if self.blinking:
-            return f"{self.blinking}/{self.n_faces} blinking"
-        return f"{self.n_faces - self.half_open}/{self.n_faces} eyes open"
+            return f"{self.blinking}/{self.n_faces} blinking{tail}"
+        known = self.n_faces - self.unknown
+        return f"{known - self.half_open}/{self.n_faces} eyes open{tail}"
 
 
 def group_eyes(openness: Sequence[float | None]) -> GroupEyes:
     known = [o for o in openness if o is not None]
-    if not known:
-        return GroupEyes(len(openness), 1.0, 1.0, 0, 0)
+    unknown = len(openness) - len(known)
+    if not known:  # nothing readable: neutral, so unreadable eyes neither win nor lose
+        return GroupEyes(len(openness), UNKNOWN_OPENNESS, UNKNOWN_OPENNESS, 0, 0, unknown)
     blink = sum(1 for o in known if o < CLOSED_BELOW)
     half = sum(1 for o in known if CLOSED_BELOW <= o < HALF_OPEN_BELOW)
-    return GroupEyes(len(openness), float(np.mean(known)), float(min(known)), blink, half)
+    return GroupEyes(len(openness), float(np.mean(known)), float(min(known)), blink, half, unknown)

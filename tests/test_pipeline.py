@@ -173,3 +173,53 @@ def test_subjects_from_the_detector_are_cached(
     second = PL.cull_photos(shoot, cfg)
     assert n == len(first.frames) and len(calls) == n
     assert second.frames[0].analysis.subjects[0].label == "dog"
+
+
+def test_new_detector_version_refreshes_cached_subjects(
+    shoot: Path, cfg: PL.CullConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from best_shot.objects import Subject
+
+    class FakeDetector:
+        name = "fake"
+
+        def __init__(self, version: str, label: str) -> None:
+            self.version, self.label, self.calls = version, label, 0
+
+        def detect(self, rgb: object) -> list[Subject]:
+            self.calls += 1
+            return [Subject(self.label, 0.9, (0.1, 0.1, 0.5, 0.5))]
+
+    old, new = FakeDetector("v1", "dog"), FakeDetector("v2", "cat")
+    monkeypatch.setattr(PL, "resolve_subject_detector", lambda: (old, None))
+    PL.cull_photos(shoot, cfg)
+    monkeypatch.setattr(PL, "resolve_subject_detector", lambda: (new, None))
+    result = PL.cull_photos(shoot, cfg)
+    assert new.calls == len(result.frames)
+    assert result.frames[0].analysis.subjects[0].label == "cat"
+
+
+def test_install_hint_is_printed_once_per_process(
+    shoot: Path,
+    cfg: PL.CullConfig,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(PL, "_HINTS_SHOWN", set())
+    monkeypatch.setattr(
+        PL, "resolve_subject_detector", lambda: (None, "animal detection is off (test)")
+    )
+    PL.cull_photos(shoot, cfg)
+    PL.cull_photos(shoot, cfg)
+    err = capsys.readouterr().err
+    assert err.count("best-shot: animal detection is off (test)") == 1
+
+
+def test_report_names_frames_by_id(shoot: Path, cfg: PL.CullConfig) -> None:
+    report = PL.cull_photos(shoot, cfg).to_report()
+    ids = {f["id"] for f in report["frames"]}
+    assert all(f["close_to"] is None or f["close_to"] in ids for f in report["frames"])
+    assert all(isinstance(f["why"], str) and f["why"] for f in report["frames"])
+    for c in report["clusters"]:
+        best = [f for f in report["frames"] if f["cluster"] == c["id"] and f["best"]]
+        assert len(best) == 1 and best[0]["cluster_rank"] == 0

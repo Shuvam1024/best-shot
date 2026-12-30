@@ -91,6 +91,7 @@ def _frame(f: FrameResult) -> dict[str, Any]:
         "heat": _data_uri(heatmap_png(f.analysis.focus_map), "image/png"),
         "cluster": d.cluster,
         "crank": d.cluster_rank,
+        "best": d.best,
         "decision": d.decision,
         "rating": d.rating,
         "label": d.label,
@@ -109,7 +110,7 @@ def _frame(f: FrameResult) -> dict[str, Any]:
 
 
 def _reason_text(reasons: list[str]) -> list[str]:
-    from .selector import REASON_TEXT
+    from .reasons import REASON_TEXT
 
     return [REASON_TEXT.get(x, x) for x in reasons]
 

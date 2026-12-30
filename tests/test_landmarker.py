@@ -122,3 +122,16 @@ def test_closed_eye_detection_on_labelled_real_bursts() -> None:
             fn += truth and not closed
     assert tp / max(1, tp + fn) >= 0.85, (tp, fp, fn)
     assert tp / max(1, tp + fp) >= 0.85, (tp, fp, fn)
+
+
+def test_mesh_yaw_reads_eye_foreshortening() -> None:
+    import numpy as np
+
+    def eye(width: float) -> np.ndarray:
+        return np.array([[0.0, 0.0], [width, 0.0]])
+
+    assert F.mesh_yaw(eye(0.1), eye(0.1)) == 0.0
+    three_quarter = F.mesh_yaw(eye(0.1 * (1 - 0.364)), eye(0.1 * (1 + 0.364)))
+    assert -0.55 < three_quarter < -0.45
+    assert F.mesh_yaw(eye(0.11), eye(0.09)) > 0
+    assert abs(F.mesh_yaw(eye(0.0), eye(0.1))) < 1.0

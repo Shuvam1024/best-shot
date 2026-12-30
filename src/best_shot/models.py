@@ -46,7 +46,7 @@ MODELS: dict[str, ModelSpec] = {
     "face_detector": ModelSpec(
         name="face_detector",
         filename="face_detection_yunet_2023mar.onnx",
-        url="https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx",
+        url="https://github.com/opencv/opencv_zoo/raw/f12e12798e8314f7c074a6656816c048dcc95b7a/models/face_detection_yunet/face_detection_yunet_2023mar.onnx",
         sha256="8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
         bytes=232_589,
         license="MIT",
@@ -54,12 +54,14 @@ MODELS: dict[str, ModelSpec] = {
     ),
     "object_detector": ModelSpec(
         name="object_detector",
-        filename="efficientdet_lite0_int8.tflite",
-        url=f"{_MP}/object_detector/efficientdet_lite0/int8/1/efficientdet_lite0.tflite",
-        sha256="0720bf247bd76e6594ea28fa9c6f7c5242be774818997dbbeffc4da460c723bb",
-        bytes=4_602_795,
+        # float16, not int8: the int8 build gives different detections for the same image
+        # from run to run on the XNNPACK CPU path (and phantom boxes now and then).
+        filename="efficientdet_lite0_fp16.tflite",
+        url=f"{_MP}/object_detector/efficientdet_lite0/float16/1/efficientdet_lite0.tflite",
+        sha256="4b59100025bea1235a84c1038879a6cccc9f6c49f5e41144e91e74d99e780993",
+        bytes=7_254_339,
         license="Apache-2.0",
-        source="MediaPipe Object Detector, EfficientDet-Lite0 (COCO), int8 v1",
+        source="MediaPipe Object Detector, EfficientDet-Lite0 (COCO), float16 v1",
     ),
 }
 

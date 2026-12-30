@@ -96,7 +96,7 @@ Requires Python 3.11+. ffmpeg is needed only for video.
 | `pip install best-shot[detect]` | YuNet finds faces, including small and turned ones in groups; the MediaPipe Face Landmarker reads 478 landmarks and trained blink, smile and jaw scores from each face | EfficientDet-Lite0 (COCO animal classes) |
 | `pip install best-shot` | built-in NumPy heuristic (frontal and three-quarter faces at a reasonable size) | none: sets without faces are judged as scenes |
 
-`--faces auto` (the default) uses the trained detector whenever the `detect` extra is installed and otherwise falls back to the heuristic, printing a one-line hint to install the extra. The model files (YuNet 0.23 MB, MIT; Face Landmarker 3.8 MB and EfficientDet-Lite0 4.6 MB, Apache-2.0) are downloaded on first use into `$BEST_SHOT_MODELS` or the user cache and checked against pinned SHA-256 hashes; `best-shot models fetch` downloads them ahead of time for offline use, and `best-shot models list` shows what is present.
+`--faces auto` (the default) uses the trained detector whenever the `detect` extra is installed and otherwise falls back to the heuristic, printing a one-line hint to install the extra. The model files (YuNet 0.23 MB, MIT; Face Landmarker 3.8 MB and EfficientDet-Lite0 7.3 MB float16, Apache-2.0) are downloaded on first use into `$BEST_SHOT_MODELS` or the user cache and checked against pinned SHA-256 hashes; `best-shot models fetch` downloads them ahead of time for offline use, and `best-shot models list` shows what is present.
 
 ## Usage
 

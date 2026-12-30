@@ -72,3 +72,68 @@ def test_tracking_and_burst_relative(burst: list, reports: list[P.PeopleReport])
 def test_no_people_defaults() -> None:
     assert P.people_features([]) == P.NO_PEOPLE
     assert P.burst_relative([0, 1], {0: None, 1: None}).tracks == []
+
+
+def _first_face(burst: list) -> tuple[np.ndarray, P.FaceDetection]:  # type: ignore[type-arg]
+    rgb = burst[0][0]
+    det = LightweightFaceBackend().detect(rgb)[0]
+    return rgb, det
+
+
+def test_profile_face_has_unknown_eyes(burst: list) -> None:  # type: ignore[type-arg]
+    from dataclasses import replace
+
+    from best_shot.imageops import to_float
+
+    rgb, det = _first_face(burst)
+    face = P.analyze_face(to_float(rgb), replace(det, yaw=0.95))
+    assert face.eye_open is None and face.eyes_unknown == "profile"
+    assert not face.blinking and not face.half_open
+
+
+def test_tiny_face_has_unknown_eyes(burst: list) -> None:  # type: ignore[type-arg]
+    from dataclasses import replace
+
+    from best_shot.imageops import to_float
+
+    rgb, det = _first_face(burst)
+    x, y, _, _ = det.box
+    tiny = replace(det, box=(x, y, 20 / rgb.shape[1], 24 / rgb.shape[0]))
+    assert P.analyze_face(to_float(rgb), tiny).eyes_unknown == "small"
+
+
+def test_dark_glasses_hide_the_eyes(burst: list) -> None:  # type: ignore[type-arg]
+    from best_shot.imageops import to_float
+
+    rgb, det = _first_face(burst)
+    img = to_float(rgb).copy()
+    H, W = img.shape[:2]
+    for eye in (det.left_eye, det.right_eye):
+        x, y, w, h = eye.box
+        img[int(y * H) : int((y + h) * H) + 1, int(x * W) : int((x + w) * W) + 1] = 0.04
+    face = P.analyze_face(img, det)
+    assert face.eyes_unknown == "sunglasses" and face.eye_open is None
+
+
+def test_open_eyes_are_not_unknown(reports: list[P.PeopleReport]) -> None:
+    faces = [f for r in reports for f in r.faces]
+    assert faces and sum(f.eyes_unknown != "" for f in faces) <= len(faces) // 10
+
+
+def test_unknown_eyes_are_counted_not_guessed() -> None:
+    g = P.group_eyes([0.9, None, 0.1])
+    assert (g.blinking, g.unknown) == (1, 1)
+    assert P.group_eyes([0.9, None]).label == "1/2 eyes open, 1 unknown"
+    assert P.group_eyes([None]).label == "eyes unknown"
+    assert P.NO_PEOPLE["eyes_unknown_count"] == 0.0
+
+
+def test_unknown_reason_survives_json(burst: list) -> None:  # type: ignore[type-arg]
+    from dataclasses import replace
+
+    from best_shot.imageops import to_float
+
+    rgb, det = _first_face(burst)
+    face = P.analyze_face(to_float(rgb), replace(det, yaw=-0.9))
+    back = P.FaceAnalysis.from_dict(face.to_dict())
+    assert back.eyes_unknown == "profile"

@@ -25,7 +25,7 @@ ANIMALS = frozenset(
 )
 SUBJECT_LABELS = ANIMALS | {"person"}
 MIN_SCORE = 0.35
-OBJECTS_VERSION = "o1"
+OBJECTS_VERSION = "o2"
 
 
 @dataclass(frozen=True)

@@ -34,6 +34,7 @@ def _c(text: str, code: str) -> str:
 
 
 GREEN, YELLOW, RED, DIM, BOLD = "32", "33", "31", "2", "1"
+BEST_LISTED = 12  # sets listed in the terminal summary; the JSON report has all
 
 
 def _progress(enabled: bool) -> Any:
@@ -153,6 +154,14 @@ def _summary(result: CullResult, paths: dict[str, Path], quiet: bool) -> None:
     if reasons:
         top = ", ".join(f"{k} x{v}" for k, v in list(reasons.items())[:6])
         print(_c(f"  reasons: {top}", DIM))
+    keepers = sorted(result.keepers().values(), key=lambda f: f.decision.cluster)
+    if keepers:
+        print(_c(f"  best of each set ({len(keepers)}):", BOLD))
+        for f in keepers[:BEST_LISTED]:
+            mark = _c("*", GREEN if f.decision.decision == "pick" else YELLOW)
+            print(f"   {mark} {f.record.id:<40} {_c(result.why(f), DIM)}")
+        if len(keepers) > BEST_LISTED:
+            print(_c(f"   ... {len(keepers) - BEST_LISTED} more in the JSON report", DIM))
     if result.preference_notes:
         print("  your taste: " + "; ".join(result.preference_notes[:3]))
     label = "storyboard" if result.kind == "video" else "portfolio"
