@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from burstpick import ingest, synth
+from best_shot import ingest, synth
 from tests.conftest import requires_ffmpeg
 
 SMALL = synth.SceneSpec(seed=5, kind="portrait", width=384, height=256)

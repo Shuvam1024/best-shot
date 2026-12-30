@@ -45,7 +45,7 @@ _ALLOWED_DTYPES = frozenset({"float32", "float64", "int64", "int32", "uint8", "u
 
 def default_cache_path() -> Path:
     base = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
-    return Path(base) / "burstpick" / "cache.sqlite"
+    return Path(base) / "best-shot" / "cache.sqlite"
 
 
 @dataclass

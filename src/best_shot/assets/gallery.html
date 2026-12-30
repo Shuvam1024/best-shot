@@ -127,7 +127,7 @@ kbd { display: inline-block; min-width: 22px; text-align: center; padding: 1px 6
 </head>
 <body class="faces">
 <header>
-  <div class="brand"><span class="aperture"></span>burstpick</div>
+  <div class="brand"><span class="aperture"></span>best-shot</div>
   <div class="source" id="source"></div>
   <div class="chips" id="filters"></div>
   <button class="btn" id="heatBtn" title="Focus heatmap (H)">Focus map</button>
@@ -161,20 +161,20 @@ kbd { display: inline-block; min-width: 22px; text-align: center; padding: 1px 6
       <tr><td><kbd>G</kbd></td><td>toggle rule-of-thirds grid</td></tr>
       <tr><td><kbd>C</kbd></td><td>compare with the burst hero</td></tr>
       <tr><td><kbd>F</kbd></td><td>cycle filter: all, picks, maybes, rejects</td></tr>
-      <tr><td><kbd>E</kbd></td><td>export picks.json for <code>burstpick train-prefs</code></td></tr>
+      <tr><td><kbd>E</kbd></td><td>export picks.json for <code>best-shot train-prefs</code></td></tr>
       <tr><td><kbd>Esc</kbd></td><td>close overlays</td></tr>
     </table>
     <p class="sub">Your flags are saved in this browser. Exported picks train a personal model that re-ranks future culls.</p>
   </div>
 </div>
 <div class="toast" id="toast"></div>
-<script id="burstpick-data" type="application/json">__DATA__</script>
+<script id="best-shot-data" type="application/json">__DATA__</script>
 <script>
 (function () {
   "use strict";
-  var D = JSON.parse(document.getElementById("burstpick-data").textContent);
+  var D = JSON.parse(document.getElementById("best-shot-data").textContent);
   var F = D.frames;
-  var storeKey = "burstpick:" + D.source + ":" + D.created;
+  var storeKey = "best-shot:" + D.source + ":" + D.created;
   var state = {};
   try { state = JSON.parse(localStorage.getItem(storeKey) || "{}"); } catch (e) { state = {}; }
   var filter = "all";
@@ -453,12 +453,12 @@ kbd { display: inline-block; min-width: 22px; text-align: center; padding: 1px 6
     var picks = [];
     for (var i = 0; i < F.length; i++) {
       var l = labelOf(i); if (l !== "pick" && l !== "reject") continue;
-      picks.push({ id: F[i].id, label: l, rating: ratingOf(i), cluster: F[i].cluster, source: isUser(i) ? "user" : "burstpick", features: F[i].features });
+      picks.push({ id: F[i].id, label: l, rating: ratingOf(i), cluster: F[i].cluster, source: isUser(i) ? "user" : "best-shot", features: F[i].features });
     }
-    var blob = new Blob([JSON.stringify({ format: "burstpick-picks/1", source: D.source, created: new Date().toISOString(), picks: picks }, null, 1)], { type: "application/json" });
+    var blob = new Blob([JSON.stringify({ format: "best-shot-picks/1", source: D.source, created: new Date().toISOString(), picks: picks }, null, 1)], { type: "application/json" });
     var a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "picks.json"; a.click();
     setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
-    toast("Exported " + picks.length + " labels \u2192 burstpick train-prefs picks.json");
+    toast("Exported " + picks.length + " labels \u2192 best-shot train-prefs picks.json");
   }
 
   document.getElementById("heatBtn").onclick = function () { document.body.classList.toggle("heat"); };

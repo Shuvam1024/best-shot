@@ -1,16 +1,16 @@
-# burstpick architecture
+# best-shot architecture
 
-burstpick is a **burst-shot "best frame" and micro-expression ranker**. Casual
+best-shot is a **burst-shot "best frame" and micro-expression ranker**. Casual
 photographers hold the shutter for 10-15 frames of a group or a moving subject and end
 up with a camera roll full of near-duplicates where somebody always blinked, was halfway
-through a word, or moved. burstpick groups those near-duplicates and picks the single
+through a word, or moved. best-shot groups those near-duplicates and picks the single
 best frame of each burst, with a per-face explanation of why.
 
 Everything runs locally on a CPU. The default install depends only on NumPy and Pillow;
 CLIP, torchvision, OpenCV and MediaPipe are optional plugins behind small protocols.
 
 This document is the design contract for the codebase. Each section maps to one module
-under `src/burstpick/`.
+under `src/best_shot/`.
 
 ## 1. Goals and non-goals
 
@@ -41,11 +41,11 @@ under `src/burstpick/`.
 
 **Non-goals**
 
-- Face *recognition*. burstpick tracks "the person at this position across a burst"; it
+- Face *recognition*. best-shot tracks "the person at this position across a burst"; it
   never identifies anyone and stores no biometric templates.
-- Face swapping / compositing. burstpick reports which frame each person looks best in
+- Face swapping / compositing. best-shot reports which frame each person looks best in
   (a compositing hint), but does not edit pixels.
-- RAW decoding. burstpick works on rendered JPEG/PNG/TIFF/WebP/BMP (camera JPEGs or
+- RAW decoding. best-shot works on rendered JPEG/PNG/TIFF/WebP/BMP (camera JPEGs or
   embedded previews); sidecars apply to the RAWs by filename.
 
 ## 2. System overview
@@ -422,7 +422,7 @@ diverse highlights set.
 
 
 A photographer's taste is mostly a re-weighting of interpretable features (some like
-contrast, some like airy high-key). burstpick fits an L2-regularised logistic regression
+contrast, some like airy high-key). best-shot fits an L2-regularised logistic regression
 on standardised features with Newton-Raphson (IRLS), which converges in a handful of
 iterations and needs no external solver.
 
@@ -447,14 +447,14 @@ At cull time, `score = (1 - a) * technical + a * p(keep)` with `a = 0.5` by defa
   decision and reasons. It is the stable interface for other tools.
 - **XMP sidecars**: valid RDF/XML with `xmp:Rating`, `xmp:Label`, `dc:subject`,
   `lr:hierarchicalSubject` and `darktable:colorlabels`, plus scores in a
-  `burstpick:` namespace. Existing sidecars are merged, not replaced: foreign
+  `best-shot:` namespace. Existing sidecars are merged, not replaced: foreign
   properties survive, the old file is copied to `.xmp.bak` first, and `--dry-run` only
   reports the plan. Naming follows darktable (`IMG_1.jpg.xmp`) or Lightroom
   (`IMG_1.xmp`).
 - **gallery.html**: one file, no network. Thumbnails and focus heatmaps are embedded as
   base64. Keyboard: arrows to move, P pick, X reject, U unflag, 1-5 stars, H heatmap,
   C compare with the burst hero, F filter. "Export picks" downloads the JSON that
-  `burstpick train-prefs` consumes, closing the learning loop.
+  `best-shot train-prefs` consumes, closing the learning loop.
 
 The contact sheet overlays each face box coloured by state (green: eyes open and
 natural, amber: weak expression, red: blink), shows `3/3 eyes open` / `1/3 blinking`,
@@ -477,7 +477,7 @@ small crops, so its cost grows with the number of faces, not the megapixels.
   third line.
 - **End-to-end**: synthetic group and moving-subject bursts with exact ground truth hero
   frames; the ranker must pick the hero and flag the blink / mid-speech / blur frames.
-- **Benchmarks** (`burstpick benchmark`): blink detection precision/recall, mid-speech
+- **Benchmarks** (`best-shot benchmark`): blink detection precision/recall, mid-speech
   detection, motion-blur vs bokeh separation, burst best-frame accuracy against a naive
   sharpest-frame baseline, throughput and cache speed-up.
 - CI runs ruff, ruff format, mypy (strict) and pytest on Python 3.11 and 3.12, plus an

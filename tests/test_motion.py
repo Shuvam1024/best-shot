@@ -3,9 +3,9 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from burstpick import quality as Q
-from burstpick import synth
-from burstpick.imageops import disk_kernel, fft_convolve, luma, motion_kernel, to_float
+from best_shot import quality as Q
+from best_shot import synth
+from best_shot.imageops import disk_kernel, fft_convolve, luma, motion_kernel, to_float
 
 
 @pytest.fixture(scope="module")

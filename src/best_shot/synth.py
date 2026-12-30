@@ -351,7 +351,7 @@ def render(
 def _write_jpeg(path: Path, rgb: ByteArray, when: datetime, spec: SceneSpec) -> None:
     img = Image.fromarray(rgb)
     exif = Image.Exif()
-    exif[271] = "burstpick"
+    exif[271] = "best-shot"
     exif[272] = "Synthetic Body S1"
     sub = exif.get_ifd(0x8769)
     sub[36867] = when.strftime("%Y:%m:%d %H:%M:%S")

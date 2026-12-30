@@ -3,10 +3,10 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from burstpick import eyes as E
-from burstpick import synth
-from burstpick.faces import LightweightFaceBackend
-from burstpick.people import analyze_people
+from best_shot import eyes as E
+from best_shot import synth
+from best_shot.faces import LightweightFaceBackend
+from best_shot.people import analyze_people
 
 
 def _open_score(openness: float, tone: int = 1) -> float:

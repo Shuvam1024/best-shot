@@ -38,7 +38,9 @@ EXCLUDED = frozenset(
 )
 BASE_FEATURES: tuple[str, ...] = tuple(n for n in FEATURE_NAMES if n not in EXCLUDED)
 
-MODEL_FORMAT = "burstpick-preference/1"
+MODEL_FORMAT = "best-shot-preference/1"
+# Models saved before the package was renamed load unchanged.
+LEGACY_MODEL_FORMATS = frozenset({"burstpick-preference/1"})
 F64 = NDArray[np.float64]
 
 # How each feature reads in a sentence: (high values, low values).
@@ -146,8 +148,10 @@ class PreferenceModel:
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> PreferenceModel:
-        if data.get("format") != MODEL_FORMAT:
-            raise ValueError(f"not a burstpick preference model (format={data.get('format')!r})")
+        fmt = data.get("format")
+        if fmt != MODEL_FORMAT and fmt not in LEGACY_MODEL_FORMATS:
+            raise ValueError(f"not a best-shot preference model (format={fmt!r})")
+        data = {**data, "format": MODEL_FORMAT}
         n = len(data["feature_names"])
         if not (len(data["mean"]) == len(data["scale"]) == len(data["weights"]) == n):
             raise ValueError("corrupt preference model: vector lengths differ")

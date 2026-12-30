@@ -3,10 +3,10 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from burstpick import expression as X
-from burstpick import synth
-from burstpick.faces import LightweightFaceBackend
-from burstpick.people import analyze_people
+from best_shot import expression as X
+from best_shot import synth
+from best_shot.faces import LightweightFaceBackend
+from best_shot.people import analyze_people
 
 
 def _expr(state: synth.FaceState) -> X.FaceExpression:
@@ -57,7 +57,7 @@ def test_score_expression_rules() -> None:
 
 
 def test_mesh_mouth_measure() -> None:
-    from burstpick.faces import face_cues
+    from best_shot.faces import face_cues
 
     cues = face_cues(np.full((40, 40, 3), 0.6, dtype=np.float32))
     m = X.measure_mouth(cues, (0, 0, 40, 40), [(10, 20), (20, 22), (30, 20), (20, 26)], mesh=True)

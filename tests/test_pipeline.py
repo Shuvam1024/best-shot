@@ -5,9 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from burstpick import pipeline as PL
-from burstpick import synth, xmp
-from burstpick.preference import LabeledFrame, train
+from best_shot import pipeline as PL
+from best_shot import synth, xmp
+from best_shot.preference import LabeledFrame, train
 from tests.conftest import requires_ffmpeg
 
 
@@ -69,7 +69,7 @@ def test_no_cache_mode(shoot: Path) -> None:
 def test_report_is_json_and_complete(shoot: Path, cfg: PL.CullConfig) -> None:
     report = PL.cull_photos(shoot, cfg).to_report()
     text = json.dumps(report)
-    assert json.loads(text)["tool"] == "burstpick"
+    assert json.loads(text)["tool"] == "best-shot"
     frame = report["frames"][0]
     for key in (
         "id",
@@ -100,7 +100,7 @@ def test_xmp_export_dry_run_then_write(shoot: Path, cfg: PL.CullConfig, tmp_path
     assert len(written) == len(result.frames)
     pick = next(f for f in result.frames if f.decision.decision == "pick")
     data = xmp.read_xmp(xmp.sidecar_path(pick.record.source, "lightroom"))
-    assert data.label == "Green" and data.rating in (4, 5) and "burstpick:hero" in data.subjects
+    assert data.label == "Green" and data.rating in (4, 5) and "best-shot:hero" in data.subjects
 
 
 def test_preference_model_reorders_maybes(shoot: Path, cfg: PL.CullConfig) -> None:

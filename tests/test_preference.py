@@ -6,8 +6,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from burstpick import preference as P
-from burstpick.preference import BASE_FEATURES as FEATURE_NAMES
+from best_shot import preference as P
+from best_shot.preference import BASE_FEATURES as FEATURE_NAMES
 
 
 def _frames(rng: np.random.Generator, n_bursts: int = 30, per: int = 4) -> list[P.LabeledFrame]:
@@ -134,3 +134,12 @@ def test_load_labels_inline_and_joined() -> None:
     ]
     with pytest.raises(KeyError):
         P.load_labels({"picks": [{"id": "zzz", "label": "pick"}]})
+
+
+def test_models_saved_by_the_burstpick_release_still_load(
+    tmp_path: Path, rng: np.random.Generator
+) -> None:
+    data = P.train(_frames(rng, n_bursts=10)).to_dict()
+    data["format"] = "burstpick-preference/1"
+    loaded = P.PreferenceModel.from_dict(data)
+    assert loaded.format == P.MODEL_FORMAT

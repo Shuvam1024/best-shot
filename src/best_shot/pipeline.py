@@ -128,7 +128,7 @@ class CullResult:
         cfg = asdict(self.config)
         cfg["cache_path"] = str(self.config.cache_path) if self.config.cache_path else None
         report: dict[str, Any] = {
-            "tool": "burstpick",
+            "tool": "best-shot",
             "version": __version__,
             "created": datetime.now(UTC).isoformat(timespec="seconds"),
             "kind": self.kind,

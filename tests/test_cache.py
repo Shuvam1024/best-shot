@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from burstpick.cache import FeatureCache, default_cache_path
+from best_shot.cache import FeatureCache, default_cache_path
 
 
 def test_array_roundtrip_preserves_dtype_and_shape(tmp_path: Path) -> None:
@@ -106,4 +106,4 @@ def test_concurrent_writers_are_safe(tmp_path: Path) -> None:
 
 def test_default_path_respects_xdg(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
-    assert default_cache_path() == tmp_path / "burstpick" / "cache.sqlite"
+    assert default_cache_path() == tmp_path / "best-shot" / "cache.sqlite"

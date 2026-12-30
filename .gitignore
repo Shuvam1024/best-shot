@@ -18,8 +18,8 @@ htmlcov/
 # Local artifacts
 *.log
 /scratch/
-/burstpick-demo/
-/burstpick-out/
+/best-shot-demo/
+/best-shot-out/
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm

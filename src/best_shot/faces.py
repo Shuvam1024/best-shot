@@ -539,7 +539,7 @@ def _require(module: str, extra: str) -> Any:
         return importlib.import_module(module)
     except ImportError as exc:  # pragma: no cover - depends on the environment
         raise FaceBackendUnavailable(
-            f"the '{extra}' face backend needs {module}: pip install 'burstpick[{extra}]'"
+            f"the '{extra}' face backend needs {module}: pip install 'best-shot[{extra}]'"
         ) from exc
 
 

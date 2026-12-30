@@ -13,7 +13,7 @@
         "misfocus": 0.0,
         "deep_soft": 1.0
       },
-      "burstpick": {
+      "best-shot": {
         "soft": 1.0,
         "motion": 1.0,
         "misfocus": 1.0,
@@ -22,7 +22,7 @@
     },
     "top1_accuracy": {
       "naive": 0.0,
-      "burstpick": 1.0
+      "best-shot": 1.0
     }
   },
   "people": {
@@ -69,7 +69,7 @@
     "open_score_blinks": 0.03554166666666666,
     "motion_auc": 1.0,
     "hero_top1": {
-      "burstpick": 1.0,
+      "best-shot": 1.0,
       "no_faces": 0.3333333333333333,
       "naive": 0.16666666666666666
     },

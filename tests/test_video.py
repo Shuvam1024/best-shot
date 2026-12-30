@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from burstpick import ingest, synth
+from best_shot import ingest, synth
 from tests.conftest import requires_ffmpeg
 
 pytestmark = [requires_ffmpeg, pytest.mark.video]

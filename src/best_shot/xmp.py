@@ -1,9 +1,10 @@
 """Non-destructive XMP sidecars for Lightroom, darktable and friends.
 
 Writes xmp:Rating, xmp:Label, dc:subject keywords, lr:hierarchicalSubject and
-darktable:colorlabels, plus burstpick's own scores in a private namespace. Existing
+darktable:colorlabels, plus best-shot's own scores in a private namespace. Existing
 sidecars are merged rather than replaced: foreign properties and the photographer's own
-keywords survive, earlier burstpick tags are swapped out (so re-culling is idempotent),
+keywords survive, earlier best-shot tags (and those written under the
+old burstpick name) are swapped out (so re-culling is idempotent),
 the previous file is copied to *.xmp.bak first, and every write is atomic.
 """
 
@@ -25,13 +26,18 @@ NS = {
     "dc": "http://purl.org/dc/elements/1.1/",
     "lr": "http://ns.adobe.com/lightroom/1.0/",
     "darktable": "http://darktable.sf.net/",
-    "burstpick": "https://github.com/Shuvam1024/burstpick/ns/1.0/",
+    "bestshot": "https://github.com/Shuvam1024/best-shot/ns/1.0/",
 }
+# Sidecars written before the rename used this namespace and tag prefix; they are read
+# and migrated on the next write.
+LEGACY_NS = "https://github.com/Shuvam1024/burstpick/ns/1.0/"
 for _prefix, _uri in NS.items():
     ET.register_namespace(_prefix, _uri)
 
-TAG_PREFIX = "burstpick:"
-HIER_PREFIX = "burstpick|"
+TAG_PREFIX = "best-shot:"
+HIER_PREFIX = "best-shot|"
+LEGACY_TAG_PREFIX = "burstpick:"
+LEGACY_HIER_PREFIX = "burstpick|"
 # darktable colour label ids
 DT_COLORS = {"Red": 0, "Yellow": 1, "Green": 2, "Blue": 3, "Purple": 4}
 SidecarStyle = Literal["darktable", "lightroom"]
@@ -80,7 +86,7 @@ def sidecar_path(image: Path, style: SidecarStyle = "darktable") -> Path:
 
 
 def _empty_document() -> ET.Element:
-    root = ET.Element(_q("x", "xmpmeta"), {_q("x", "xmptk"): "burstpick"})
+    root = ET.Element(_q("x", "xmpmeta"), {_q("x", "xmptk"): "best-shot"})
     rdf = ET.SubElement(root, _q("rdf", "RDF"))
     ET.SubElement(rdf, _q("rdf", "Description"), {_q("rdf", "about"): ""})
     return root
@@ -122,7 +128,7 @@ def _container(desc: ET.Element, prefix: str, name: str, kind: str) -> ET.Elemen
 
 
 def _replace_items(
-    box: ET.Element, keep: Iterable[str], drop_prefix: str, add: Sequence[str]
+    box: ET.Element, keep: Iterable[str], drop_prefix: str | tuple[str, ...], add: Sequence[str]
 ) -> None:
     existing = [li.text or "" for li in box.findall(_q("rdf", "li"))]
     kept = [t for t in existing if not t.startswith(drop_prefix)]
@@ -147,11 +153,20 @@ def apply_update(root: ET.Element, update: XmpUpdate) -> None:
         for t in [*user, str(DT_COLORS.get(update.label, 0))]:
             ET.SubElement(colors, _q("rdf", "li")).text = t
     tags = [t if t.startswith(TAG_PREFIX) else TAG_PREFIX + t for t in update.tags]
-    _replace_items(_container(desc, "dc", "subject", "Bag"), [], TAG_PREFIX, tags)
+    _replace_items(
+        _container(desc, "dc", "subject", "Bag"), [], (TAG_PREFIX, LEGACY_TAG_PREFIX), tags
+    )
     hier = [HIER_PREFIX + t[len(TAG_PREFIX) :] for t in tags]
-    _replace_items(_container(desc, "lr", "hierarchicalSubject", "Bag"), [], HIER_PREFIX, hier)
+    _replace_items(
+        _container(desc, "lr", "hierarchicalSubject", "Bag"),
+        [],
+        (HIER_PREFIX, LEGACY_HIER_PREFIX),
+        hier,
+    )
+    for key in [k for k in desc.attrib if k.startswith("{" + LEGACY_NS)]:
+        del desc.attrib[key]
     for key, value in update.fields.items():
-        desc.set(_q("burstpick", key), value)
+        desc.set(_q("bestshot", key), value)
 
 
 def serialize(root: ET.Element) -> str:
@@ -183,9 +198,11 @@ def read_xmp(path: Path) -> XmpData:
     rating = _get_simple(desc, "xmp", "Rating")
     subj = desc.find(_q("dc", "subject"))
     subjects = tuple(li.text or "" for li in subj.iter(_q("rdf", "li"))) if subj is not None else ()
-    fields = {
-        k.split("}", 1)[1]: v for k, v in desc.attrib.items() if k.startswith("{" + NS["burstpick"])
-    }
+    fields = {}
+    for ns in (LEGACY_NS, NS["bestshot"]):  # current namespace wins over the legacy one
+        fields.update(
+            {k.split("}", 1)[1]: v for k, v in desc.attrib.items() if k.startswith("{" + ns)}
+        )
     return XmpData(
         rating=int(float(rating)) if rating not in (None, "") else None,
         label=_get_simple(desc, "xmp", "Label"),
@@ -195,7 +212,7 @@ def read_xmp(path: Path) -> XmpData:
 
 
 def _atomic_write(path: Path, text: str) -> None:
-    fd, tmp = tempfile.mkstemp(prefix=".burstpick-", suffix=".xmp", dir=path.parent)
+    fd, tmp = tempfile.mkstemp(prefix=".best-shot-", suffix=".xmp", dir=path.parent)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(text)

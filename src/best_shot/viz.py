@@ -1,7 +1,7 @@
 """Benchmark harness and README figures (needs the 'figures' extra: matplotlib).
 
 Everything is generated from the procedural shoots in synth.py, so the numbers are
-reproducible on any machine: "burstpick benchmark" re-creates docs/assets/*.png and
+reproducible on any machine: "best-shot benchmark" re-creates docs/assets/*.png and
 docs/benchmark.json.
 """
 
@@ -41,10 +41,10 @@ BAD = "#ff5d5d"
 def focus_benchmark(
     n_scenes: int = 24, seed: int = 2026, size: tuple[int, int] = (768, 512)
 ) -> dict[str, Any]:
-    """Pairwise and top-1 accuracy of naive Laplacian vs burstpick on focus flaws."""
+    """Pairwise and top-1 accuracy of naive Laplacian vs best-shot on focus flaws."""
     rng = np.random.default_rng(seed)
-    pair = {m: {f: 0 for f in FOCUS_FLAWS} for m in ("naive", "burstpick")}
-    top1 = {"naive": 0, "burstpick": 0}
+    pair = {m: {f: 0 for f in FOCUS_FLAWS} for m in ("naive", "best-shot")}
+    top1 = {"naive": 0, "best-shot": 0}
     rows: list[dict[str, Any]] = []
     for s in range(n_scenes):
         spec = synth.SceneSpec(
@@ -58,9 +58,9 @@ def focus_benchmark(
             img = synth.apply_variant(layers, v, np.random.default_rng(s * 31 + len(vals)))
             rep = analyze(img)
             vals[v] = (rep.features["naive_laplacian"], rep.scores["sharpness"])
-            rows.append({"scene": s, "variant": v, "naive": vals[v][0], "burstpick": vals[v][1],
+            rows.append({"scene": s, "variant": v, "naive": vals[v][0], "best-shot": vals[v][1],
                          "subject_sharpness": rep.features["subject_sharpness"]})  # fmt: skip
-        for k, m in enumerate(("naive", "burstpick")):
+        for k, m in enumerate(("naive", "best-shot")):
             for f in FOCUS_FLAWS:
                 pair[m][f] += int(vals["hero"][k] > vals[f][k])
             top1[m] += int(max(vals, key=lambda v, k=k: vals[v][k]) == "hero")  # type: ignore[misc]
@@ -146,7 +146,7 @@ def run_benchmark(
     """Run all benchmarks, write figures and benchmark.json into out_dir."""
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="burstpick-bench-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="best-shot-bench-") as tmp:
         work = Path(work_dir) if work_dir else Path(tmp)
         work.mkdir(parents=True, exist_ok=True)
         focus = focus_benchmark(n_scenes)
@@ -262,7 +262,7 @@ def people_benchmark(
         det_fp += len(faces) - len(used)
 
     bursts = sorted({f.burst for f in labels})
-    hits = {"burstpick": 0, "no_faces": 0, "naive": 0}
+    hits = {"best-shot": 0, "no_faces": 0, "naive": 0}
     reason_hit: dict[str, list[int]] = {}
     motion_pos: list[float] = []
     motion_neg: list[float] = []
@@ -270,7 +270,7 @@ def people_benchmark(
         members = [k for k, i in enumerate(ids) if truth[i].burst == b]
         hero = next(k for k in members if truth[ids[k]].is_best)
         best = max(members, key=lambda k: full.frames[k].decision.score)
-        hits["burstpick"] += int(best == hero)
+        hits["best-shot"] += int(best == hero)
         pm = [plain_idx[ids[k]] for k in members]
         pbest = max(pm, key=lambda k: plain.frames[k].decision.score)
         hits["no_faces"] += int(plain.frames[pbest].record.id == ids[hero])
@@ -384,10 +384,10 @@ def fig_group_burst(result: CullResult, stats: dict[str, Any], path: Path) -> Pa
     h = stats["hero_top1"]
     names = [
         "naive sharpness\n(Laplacian variance)",
-        "burstpick\nwithout faces",
-        "burstpick\nfaces + eyes + expression",
+        "best-shot\nwithout faces",
+        "best-shot\nfaces + eyes + expression",
     ]
-    vals = [h["naive"], h["no_faces"], h["burstpick"]]
+    vals = [h["naive"], h["no_faces"], h["best-shot"]]
     bars = a1.barh(names, vals, color=[NAIVE, "#8a6a4a", ACCENT])
     for b, v in zip(bars, vals, strict=True):
         a1.text(
@@ -415,7 +415,7 @@ def fig_group_burst(result: CullResult, stats: dict[str, Any], path: Path) -> Pa
         a2.text(fe[k] + 0.015, y, f"{fe[k]:.0%}", va="center", color=FG)
     a2.set_xlim(0, 1.15)
     a2.invert_yaxis()
-    a2.set_title("Flawed frames whose flaw is named\nin burstpick's reasons", color=FG, fontsize=11)
+    a2.set_title("Flawed frames whose flaw is named\nin best-shot's reasons", color=FG, fontsize=11)
     a2.grid(axis="x", color="#1d2027")
     a2.set_axisbelow(True)
     fig.suptitle("One group burst, ranked best to worst: blinks, half-blinks and mid-word mouths sink a frame",
@@ -473,7 +473,7 @@ def _plt() -> Any:
     try:
         import matplotlib
     except ImportError as exc:  # pragma: no cover - exercised without the extra
-        raise RuntimeError("figures need matplotlib: pip install 'burstpick[figures]'") from exc
+        raise RuntimeError("figures need matplotlib: pip install 'best-shot[figures]'") from exc
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
@@ -571,7 +571,7 @@ def fig_bokeh_vs_naive(focus: dict[str, Any], path: Path) -> Path:
         ax2.set_xlabel(
             f"naive Laplacian (log var): {rep.features['naive_laplacian']:+.2f}"
             + ("  (lower)" if ok else "  (higher: fooled)")
-            + f"\nburstpick sharpness: {rep.scores['sharpness']:.2f}",
+            + f"\nbest-shot sharpness: {rep.scores['sharpness']:.2f}",
             color=GOOD if ok else BAD, fontsize=9.5, linespacing=1.5,
         )  # fmt: skip
     ax = fig.add_subplot(gs[:, 2])
@@ -579,12 +579,12 @@ def fig_bokeh_vs_naive(focus: dict[str, Any], path: Path) -> Path:
     naive = [focus["pairwise_accuracy"]["naive"][f] for f in FOCUS_FLAWS] + [
         focus["top1_accuracy"]["naive"]
     ]
-    ours = [focus["pairwise_accuracy"]["burstpick"][f] for f in FOCUS_FLAWS] + [
-        focus["top1_accuracy"]["burstpick"]
+    ours = [focus["pairwise_accuracy"]["best-shot"][f] for f in FOCUS_FLAWS] + [
+        focus["top1_accuracy"]["best-shot"]
     ]
     x = np.arange(len(labels))
     b1 = ax.bar(x - 0.2, naive, 0.36, color=NAIVE, label="naive Laplacian variance")
-    b2 = ax.bar(x + 0.2, ours, 0.36, color=ACCENT, label="burstpick bokeh-aware")
+    b2 = ax.bar(x + 0.2, ours, 0.36, color=ACCENT, label="best-shot bokeh-aware")
     for bars in (b1, b2):
         for b in bars:
             ax.text(b.get_x() + b.get_width() / 2, b.get_height() + 0.015, f"{b.get_height() * 100:.0f}",
@@ -664,13 +664,13 @@ def summarize(summary: dict[str, Any]) -> Sequence[str]:
     if p:
         h = p["hero_top1"]
         lines += [
-            f"group-burst hero top-1: burstpick {h['burstpick']:.0%} vs no-faces {h['no_faces']:.0%} vs naive {h['naive']:.0%}",
+            f"group-burst hero top-1: best-shot {h['best-shot']:.0%} vs no-faces {h['no_faces']:.0%} vs naive {h['naive']:.0%}",
             f"faces: detection F1 {p['face_detection']['f1']:.2f}, blink F1 {p['blink']['f1']:.2f}, "
             f"eye state {p['eye_state_accuracy']:.0%}, motion AUC {p['motion_auc']:.3f}",
         ]
     return [
         *lines,
-        f"focus top-1: burstpick {f['top1_accuracy']['burstpick']:.0%} vs naive {f['top1_accuracy']['naive']:.0%}",
+        f"focus top-1: best-shot {f['top1_accuracy']['best-shot']:.0%} vs naive {f['top1_accuracy']['naive']:.0%}",
         f"burst hero top-1: {c['hero_top1']:.0%} (naive {c['naive_hero_top1']:.0%}), cluster ARI {c['cluster_ari']:.3f}",
         f"throughput: cold {c['cold_images_per_s']:.0f} img/s, cached {c['warm_images_per_s']:.0f} img/s",
         f"video: {v['duration_s']:.0f}s {v['resolution']} -> {v['shots']} shots in {v['timings_s']['total']:.2f}s",

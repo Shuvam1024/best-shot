@@ -5,8 +5,8 @@ import importlib.util
 import numpy as np
 import pytest
 
-from burstpick import embeddings as E
-from burstpick import synth
+from best_shot import embeddings as E
+from best_shot import synth
 
 A = synth.SceneSpec(seed=31, kind="portrait", width=320, height=224)
 B = synth.SceneSpec(seed=77, kind="flower", width=320, height=224, hue=0.1)
@@ -80,9 +80,9 @@ def test_backend_registry_and_protocol() -> None:
 
 @pytest.mark.skipif(importlib.util.find_spec("torch") is not None, reason="torch is installed")
 def test_optional_backends_fail_with_install_hint() -> None:
-    with pytest.raises(E.BackendUnavailable, match="burstpick\\[torch\\]"):
+    with pytest.raises(E.BackendUnavailable, match="best-shot\\[torch\\]"):
         E.get_backend("torchvision:resnet18")
-    with pytest.raises(E.BackendUnavailable, match="burstpick\\[clip\\]"):
+    with pytest.raises(E.BackendUnavailable, match="best-shot\\[clip\\]"):
         E.get_backend("clip")
 
 

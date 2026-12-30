@@ -3,9 +3,9 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from burstpick import faces as F
-from burstpick import synth
-from burstpick.imageops import component_stats, label_components, rgb_to_ycbcr
+from best_shot import faces as F
+from best_shot import synth
+from best_shot.imageops import component_stats, label_components, rgb_to_ycbcr
 
 
 def _person(cx: float, skin: tuple[float, float, float], width: float = 0.2) -> synth.PersonSpec:

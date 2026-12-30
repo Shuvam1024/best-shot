@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from burstpick import synth
-from burstpick.cli import main
+from best_shot import synth
+from best_shot.cli import main
 from tests.conftest import requires_ffmpeg
 
 
@@ -27,7 +27,7 @@ def test_version(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as exc:
         main(["--version"])
     assert exc.value.code == 0
-    assert "burstpick" in capsys.readouterr().out
+    assert "best-shot" in capsys.readouterr().out
 
 
 def test_cull_writes_report_gallery_and_summary(
@@ -50,7 +50,7 @@ def test_cull_json_and_xmp_dry_run(
     code, stdout, _ = _run(["cull", str(shoot), "-o", str(tmp_path / "o"), "--no-cache", "--json", "--dry-run",
                             "--no-gallery", "--analysis-size", "420"], capsys)  # fmt: skip
     assert code == 0
-    assert json.loads(stdout)["tool"] == "burstpick"
+    assert json.loads(stdout)["tool"] == "best-shot"
     assert not list(shoot.glob("*.xmp"))
     assert not (tmp_path / "o" / "gallery.html").exists()
 
@@ -87,7 +87,7 @@ def test_train_prefs_from_exported_picks(
     )
     report = json.loads((out / "report.json").read_text())
     truth = {f["file"]: f for f in json.loads((shoot / "labels.json").read_text())}
-    picks = {"format": "burstpick-picks/1", "picks": [
+    picks = {"format": "best-shot-picks/1", "picks": [
         {"id": f["id"], "label": "pick" if truth[f["id"]]["is_best"] else "reject", "source": "user"}
         for f in report["frames"]
     ]}  # fmt: skip
@@ -152,3 +152,24 @@ def test_video_command_exports_stills(tmp_path: Path, capsys: pytest.CaptureFixt
     assert code == 0 and "storyboard (MMR)" in stdout
     assert len(list((tmp_path / "v" / "stills").glob("*.jpg"))) == 2
     assert json.loads((tmp_path / "v" / "report.json").read_text())["video"]["shots"]
+
+
+def test_burstpick_alias_still_works_and_points_to_the_new_name(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from best_shot.cli import legacy_main
+
+    with pytest.raises(SystemExit) as exc:
+        legacy_main(["--version"])
+    assert exc.value.code == 0
+    out = capsys.readouterr()
+    assert "best-shot" in out.out
+    assert "renamed to best-shot" in out.err
+
+
+def test_both_command_names_are_installed() -> None:
+    import tomllib
+
+    root = Path(__file__).resolve().parents[1]
+    scripts = tomllib.loads((root / "pyproject.toml").read_text())["project"]["scripts"]
+    assert scripts == {"best-shot": "best_shot.cli:main", "burstpick": "best_shot.cli:legacy_main"}

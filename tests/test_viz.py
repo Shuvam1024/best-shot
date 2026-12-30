@@ -4,16 +4,16 @@ from pathlib import Path
 
 import pytest
 
-from burstpick import synth, viz
-from burstpick.pipeline import CullConfig, cull_photos
+from best_shot import synth, viz
+from best_shot.pipeline import CullConfig, cull_photos
 
 pytest.importorskip("matplotlib")
 
 
 def test_focus_benchmark_shows_naive_failure() -> None:
     res = viz.focus_benchmark(n_scenes=2, size=(384, 256))
-    assert res["top1_accuracy"]["burstpick"] == 1.0
-    assert res["pairwise_accuracy"]["burstpick"]["misfocus"] == 1.0
+    assert res["top1_accuracy"]["best-shot"] == 1.0
+    assert res["pairwise_accuracy"]["best-shot"]["misfocus"] == 1.0
     assert res["pairwise_accuracy"]["naive"]["misfocus"] < 1.0
     assert len(res["rows"]) == 2 * 5
 
@@ -40,7 +40,7 @@ def test_people_benchmark_and_figures(tmp_path: Path) -> None:
     stats, result = viz.people_benchmark(tmp_path, n_group=1, n_moving=1, frames_per_burst=8)
     assert stats["bursts"] == 2 and stats["images"] == 16
     assert stats["face_detection"]["recall"] > 0.8
-    assert stats["hero_top1"]["burstpick"] >= stats["hero_top1"]["naive"]
+    assert stats["hero_top1"]["best-shot"] >= stats["hero_top1"]["naive"]
     assert 0.0 <= stats["eye_state_accuracy"] <= 1.0
     for path in (
         viz.fig_group_burst(result, stats, tmp_path / "g.png"),

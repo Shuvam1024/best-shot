@@ -3,10 +3,10 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from burstpick import people as P
-from burstpick import synth
-from burstpick.faces import LightweightFaceBackend
-from burstpick.quality import analyze
+from best_shot import people as P
+from best_shot import synth
+from best_shot.faces import LightweightFaceBackend
+from best_shot.quality import analyze
 
 
 @pytest.fixture(scope="module")

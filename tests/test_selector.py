@@ -3,11 +3,11 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from burstpick import selector as S
-from burstpick.cluster import Cluster
-from burstpick.embeddings import l2_normalize
-from burstpick.preference import PreferenceModel
-from burstpick.quality import FEATURE_NAMES
+from best_shot import selector as S
+from best_shot.cluster import Cluster
+from best_shot.embeddings import l2_normalize
+from best_shot.preference import PreferenceModel
+from best_shot.quality import FEATURE_NAMES
 
 
 def feat(**over: float) -> dict[str, float]:
@@ -41,14 +41,14 @@ def emb(n: int, seed: int = 0) -> np.ndarray:
      ({"shadow_crush": 0.2}, "crushed_shadows")],
 )  # fmt: skip
 def test_defect_reasons(over: dict[str, float], reason: str) -> None:
-    from burstpick.quality import score_features
+    from best_shot.quality import score_features
 
     f = feat(**over)
     assert reason in S.defects(f, score_features(f))
 
 
 def test_clean_frame_has_no_defects() -> None:
-    from burstpick.quality import score_features
+    from best_shot.quality import score_features
 
     f = feat()
     assert S.defects(f, score_features(f)) == []

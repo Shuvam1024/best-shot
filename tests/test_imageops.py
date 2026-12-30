@@ -3,7 +3,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from burstpick import imageops as io
+from best_shot import imageops as io
 
 
 def test_box_blur_preserves_constant_and_mean(rng: np.random.Generator) -> None:

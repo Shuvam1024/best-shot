@@ -3,8 +3,8 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from burstpick import cluster as C
-from burstpick.embeddings import l2_normalize
+from best_shot import cluster as C
+from best_shot.embeddings import l2_normalize
 
 
 def _emb(
