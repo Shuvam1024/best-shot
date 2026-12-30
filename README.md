@@ -42,7 +42,7 @@ Measured by `best-shot benchmark` against per-frame ground truth (numbers from [
 ## How it ranks a burst
 
 1. **Group near-duplicates.** Capture-time windows plus perceptual hashing (dHash / pHash) and an image embedding (a fast built-in spectral embedding, or torchvision / OpenCLIP when installed) are linked with union-find, then split again with average linkage so a reframed shot in the same second becomes its own group.
-2. **Find every face.** A pluggable detector finds each face and localises its eyes, brows and mouth. The default backend is pure NumPy (skin chroma in YCbCr, connected components, an elliptical head model and facial-feature evidence); OpenCV (Haar / YuNet) and MediaPipe FaceMesh backends plug in through extras.
+2. **Find every face.** A pluggable detector finds each face and localises its eyes, brows and mouth. With the `detect` extra that is YuNet plus the MediaPipe Face Landmarker (trained blink and expression scores); without it, a pure-NumPy heuristic (skin chroma in YCbCr, connected components, an elliptical head model and facial-feature evidence).
 3. **Eyes open or blinking?** Three cues per eye, each robust to a different failure: the Eye Aspect Ratio (Soukupová & Čech, 2016) from six eyelid landmarks, the eyelid aperture measured from the eye mask, and iris / sclera contrast. The *worst* person decides a group frame, so one blink sinks it.
 4. **Is the expression natural?** Lip-corner lift, left/right symmetry, mouth opening (open without a smile is the classic mid-sentence face; open with a symmetric lift is a laugh), brow tension, squint balance and head pose, each turned into a readable reason.
 5. **Burst-relative micro-expressions.** Faces are tracked across the burst by position (no recognition). Each person's median eye openness and mouth opening form a personal baseline, so a half-blink or a passing mid-word mouth is judged against *that* person, not against a global threshold. The tracker also reports the frame each person looks best in (a composite hint).
@@ -80,7 +80,7 @@ Every run writes one self-contained `gallery.html` (no server, no network). Each
 ~~~bash
 git clone https://github.com/Shuvam1024/best-shot.git
 cd best-shot
-python -m pip install -e .
+python -m pip install -e ".[detect]"   # or plain "." for the dependency-free heuristic
 
 # render a shoot with group bursts, blinks and mid-word mouths (with ground truth), then rank it
 best-shot demo -o best-shot-demo
@@ -88,6 +88,15 @@ open best-shot-demo/people.html      # group bursts; press ? for shortcuts
 ~~~
 
 Requires Python 3.11+. ffmpeg is needed only for video.
+
+### Detection: trained models or the built-in heuristic
+
+| Install | Faces and eyes | Animals |
+|---|---|---|
+| `pip install best-shot[detect]` | YuNet finds faces, including small and turned ones in groups; the MediaPipe Face Landmarker reads 478 landmarks and trained blink, smile and jaw scores from each face | EfficientDet-Lite0 (COCO animal classes) |
+| `pip install best-shot` | built-in NumPy heuristic (frontal and three-quarter faces at a reasonable size) | none: sets without faces are judged as scenes |
+
+`--faces auto` (the default) uses the trained detector whenever the `detect` extra is installed and otherwise falls back to the heuristic, printing a one-line hint to install the extra. The model files (YuNet 0.23 MB, MIT; Face Landmarker 3.8 MB and EfficientDet-Lite0 4.6 MB, Apache-2.0) are downloaded on first use into `$BEST_SHOT_MODELS` or the user cache and checked against pinned SHA-256 hashes; `best-shot models fetch` downloads them ahead of time for offline use, and `best-shot models list` shows what is present.
 
 ## Usage
 
@@ -98,8 +107,11 @@ best-shot cull ~/Pictures/2026-12-20-family -o cull-out
 # Landscapes or products: skip face analysis
 best-shot cull ~/Pictures/hike --no-faces
 
-# Use a stronger face backend when installed (true six-point eye contours with MediaPipe)
-best-shot cull ~/Pictures/party --faces mediapipe
+# Force a face backend (default: auto)
+best-shot cull ~/Pictures/party --faces landmarker   # or lightweight, opencv, mediapipe
+
+# Download the detector models ahead of time
+best-shot models fetch
 
 # Write ratings, colour labels and keywords next to the photos (preview first)
 best-shot cull ~/Pictures/shoot --xmp --dry-run
@@ -131,8 +143,9 @@ Every run writes `report.json` with all scores, per-face eye and expression meas
 ### Optional extras
 
 ~~~bash
-pip install -e ".[opencv]"     # OpenCV Haar / YuNet face boxes
-pip install -e ".[mediapipe]"  # MediaPipe FaceMesh landmarks
+pip install -e ".[detect]"     # trained face, blink and animal detection (recommended)
+pip install -e ".[opencv]"     # OpenCV Haar / YuNet face boxes only
+pip install -e ".[mediapipe]"  # same packages as detect (kept for older install commands)
 pip install -e ".[clip]"       # OpenCLIP embeddings + aesthetic score
 pip install -e ".[torch]"      # torchvision embeddings
 pip install -e ".[figures]"    # matplotlib, for benchmark figures
@@ -173,11 +186,12 @@ python -m pip install -e ".[dev]"
 ruff check . && ruff format --check . && mypy src && pytest -q
 ~~~
 
-The suite (209 tests) covers face detection and landmark localisation, eye-open and blink calibration across skin tones, expression scoring, motion-blur estimation, burst-relative people tracking, image ops, EXIF and video ingest, the cache, clustering, the preference model, selection rules, XMP round-trips, the gallery, the CLI and the benchmarks. CI runs on Python 3.11 and 3.12 with ffmpeg and finishes with an end-to-end demo whose contact sheets are uploaded as an artifact.
+The suite covers face detection and landmark localisation, eye-open and blink calibration across skin tones, expression scoring, motion-blur estimation, burst-relative people tracking, image ops, EXIF and video ingest, the cache, clustering, the preference model, selection rules, XMP round-trips, the gallery, the CLI and the benchmarks. CI runs on Python 3.11 and 3.12 with ffmpeg and finishes with an end-to-end demo whose contact sheets are uploaded as an artifact.
 
 ## Limitations
 
-- The default face detector is a lightweight, dependency-free model tuned for frontal and three-quarter faces at a reasonable size. For crowds, small faces or strong profiles, install the OpenCV or MediaPipe backend.
+- Without the `detect` extra, faces come from a lightweight, dependency-free heuristic tuned for frontal and three-quarter faces at a reasonable size. It misses small faces in crowds and strong profiles; install `best-shot[detect]` for real photos.
+- The synthetic benchmarks below measure that heuristic on generated faces. They are not a measure of accuracy on real photos.
 - Expression "naturalness" is interpretable geometry (lift, symmetry, opening, brows, squint), not a learned emotion classifier; it catches the failures that ruin group photos, not subtle taste.
 - RAW files are not decoded (JPEG, PNG, TIFF, WebP and BMP are). For RAW workflows, rank the camera JPEGs of a RAW+JPEG shoot; Lightroom-style sidecars share the RAW's basename.
 

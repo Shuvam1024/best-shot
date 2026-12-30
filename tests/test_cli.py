@@ -173,3 +173,13 @@ def test_both_command_names_are_installed() -> None:
     root = Path(__file__).resolve().parents[1]
     scripts = tomllib.loads((root / "pyproject.toml").read_text())["project"]["scripts"]
     assert scripts == {"best-shot": "best_shot.cli:main", "burstpick": "best_shot.cli:legacy_main"}
+
+
+def test_models_list_shows_size_license_and_status(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("BEST_SHOT_MODELS", str(tmp_path))
+    code, out, _ = _run(["models", "list"], capsys)
+    assert code == 0
+    assert "face_landmarker" in out and "object_detector" in out
+    assert "Apache-2.0" in out and "not downloaded" in out

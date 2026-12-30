@@ -78,7 +78,7 @@ def culling_benchmark(
     shoot = work / "shoot"
     frames = synth.make_shoot(shoot, n_bursts=n_bursts, frames_per_burst=5, n_singles=3, seed=seed)
     cache = work / "bench-cache.sqlite"
-    cfg = CullConfig(cache_path=cache)
+    cfg = CullConfig(cache_path=cache, faces="lightweight")
     t = time.perf_counter()
     cold = cull_photos(shoot, cfg)
     t_cold = time.perf_counter() - t
@@ -86,7 +86,7 @@ def culling_benchmark(
     warm = cull_photos(shoot, cfg)
     t_warm = time.perf_counter() - t
     t = time.perf_counter()
-    cull_photos(shoot, CullConfig(use_cache=False, workers=1))
+    cull_photos(shoot, CullConfig(use_cache=False, workers=1, faces="lightweight"))
     t_single = time.perf_counter() - t
 
     truth = {f.file: f for f in frames}
@@ -126,7 +126,7 @@ def culling_benchmark(
 def video_benchmark(work: Path, seed: int = 5) -> dict[str, Any]:
     clip = work / "clip.mp4"
     synth.make_video(clip, seed=seed, size=(1280, 720), fps=24, shots=4, seconds_per_shot=3.0)
-    res = cull_video(clip, CullConfig(use_cache=False))
+    res = cull_video(clip, CullConfig(use_cache=False, faces="lightweight"))
     v = res.video
     assert v is not None
     return {
@@ -211,7 +211,9 @@ def people_benchmark(
     shoot = work / "people"
     labels = synth.make_people_shoot(shoot, n_group, n_moving, frames_per_burst, seed=seed)
     t = time.perf_counter()
-    full = cull_photos(shoot, CullConfig(use_cache=False))
+    # Synthetic faces are drawn for the built-in heuristic; trained detectors are
+    # measured on real photos instead (eval/).
+    full = cull_photos(shoot, CullConfig(use_cache=False, faces="lightweight"))
     t_full = time.perf_counter() - t
     t = time.perf_counter()
     plain = cull_photos(shoot, CullConfig(use_cache=False, use_faces=False))

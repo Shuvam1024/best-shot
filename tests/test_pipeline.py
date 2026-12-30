@@ -142,3 +142,34 @@ def test_video_cull_storyboard_and_stills(tmp_path: Path, cfg: PL.CullConfig) ->
     with pytest.raises(ValueError):
         PL.write_xmp_sidecars(result)
     assert json.dumps(result.to_report())
+
+
+def test_every_set_and_frame_reports_its_category(shoot: Path, cfg: PL.CullConfig) -> None:
+    report = PL.cull_photos(shoot, cfg).to_report()
+    assert all(c["category"] in {"people", "animal", "scene"} for c in report["clusters"])
+    frame = report["frames"][0]
+    assert frame["category"] in {"people", "animal", "scene"}
+    assert isinstance(frame["subjects"], list)
+
+
+def test_subjects_from_the_detector_are_cached(
+    shoot: Path, cfg: PL.CullConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from best_shot.objects import Subject
+
+    calls = []
+
+    class FakeDetector:
+        name = "fake"
+        version = "t1"
+
+        def detect(self, rgb: object) -> list[Subject]:
+            calls.append(1)
+            return [Subject("dog", 0.9, (0.1, 0.1, 0.5, 0.5))]
+
+    monkeypatch.setattr(PL, "resolve_subject_detector", lambda: (FakeDetector(), None))
+    first = PL.cull_photos(shoot, cfg)
+    n = len(calls)
+    second = PL.cull_photos(shoot, cfg)
+    assert n == len(first.frames) and len(calls) == n
+    assert second.frames[0].analysis.subjects[0].label == "dog"

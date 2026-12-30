@@ -165,9 +165,15 @@ def analyze_face(
     def lms(points: Sequence[tuple[float, float]]) -> list[tuple[float, float]]:
         return [(p[0] * W - fx0, p[1] * H - fy0) for p in points]
 
+    # Blendshapes are named from the subject's side: the image-left eye is their right.
+    bs = det.blendshapes
+    blinks = (bs.get("eyeBlinkRight"), bs.get("eyeBlinkLeft"))
+    smile = 0.5 * (bs.get("mouthSmileLeft", 0.0) + bs.get("mouthSmileRight", 0.0))
     eyes = [
-        analyze_eye(cues, _px(e.box, fx0, fy0, W, H), lms(e.landmarks), mesh, e.visible)
-        for e in (det.left_eye, det.right_eye)
+        analyze_eye(
+            cues, _px(e.box, fx0, fy0, W, H), lms(e.landmarks), mesh, e.visible, blink, smile
+        )
+        for e, blink in zip((det.left_eye, det.right_eye), blinks, strict=True)
     ]
     openness = face_openness(eyes[0], eyes[1])
     if det.mouth.visible:

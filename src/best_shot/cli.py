@@ -94,8 +94,9 @@ def _add_common(p: argparse.ArgumentParser) -> None:
     p.add_argument(
         "--workers", type=int, default=0, help="analysis threads (default: min(8, CPUs))"
     )
-    p.add_argument("--faces", default="lightweight", choices=["lightweight", "opencv", "mediapipe"],
-                   help="face detector backend for eye-open and expression scoring")  # fmt: skip
+    p.add_argument("--faces", default="auto", choices=["auto", "landmarker", "lightweight", "opencv", "mediapipe"],
+                   help="face detector: auto uses the trained detector when best-shot[detect] is "
+                        "installed, else the built-in heuristic")  # fmt: skip
     p.add_argument("--no-faces", action="store_true",
                    help="skip face, eye and expression analysis (landscapes, objects)")  # fmt: skip
     p.add_argument("--cache", type=Path, help=f"cache file (default {default_cache_path()})")
@@ -246,7 +247,8 @@ def cmd_demo(a: argparse.Namespace) -> int:
     print(
         f"  synthesised a {len(frames)}-frame shoot (bokeh portraits, macro, landscapes; 7 kinds of flaw)"
     )
-    cfg = CullConfig(cache_path=out / "cache.sqlite", select=SelectConfig(portfolio_k=8))
+    cfg = CullConfig(cache_path=out / "cache.sqlite", faces="lightweight",
+                    select=SelectConfig(portfolio_k=8))  # fmt: skip
     result = cull_photos(out / "shoot", cfg, progress=_progress(True))
     (out / "report.json").write_text(json.dumps(result.to_report(), indent=1))
     write_gallery(result, out / "gallery.html")
@@ -321,6 +323,22 @@ def cmd_benchmark(a: argparse.Namespace) -> int:
     for line in summarize(summary):
         print(line)
     print(f"figures and benchmark.json written to {a.out}")
+    return 0
+
+
+def cmd_models(a: argparse.Namespace) -> int:
+    from . import models
+
+    for spec in models.MODELS.values():
+        if a.action == "fetch":
+            path = models.model_path(spec.name)
+            print(f"{spec.name:<16} {spec.bytes / 1e6:5.1f} MB  {path}")
+            continue
+        try:
+            status = str(models.model_path(spec.name, fetch=False))
+        except models.ModelUnavailable:
+            status = "not downloaded"
+        print(f"{spec.name:<16} {spec.bytes / 1e6:5.1f} MB  {spec.license:<10} {status}")
     return 0
 
 
@@ -422,6 +440,10 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--scenes", type=int, default=24)
     b.set_defaults(func=cmd_benchmark)
 
+    m = sub.add_parser("models", help="list or download the detector model files")
+    m.add_argument("action", choices=["list", "fetch"])
+    m.set_defaults(func=cmd_models)
+
     k = sub.add_parser("cache", help="inspect or maintain the feature cache")
     k.add_argument("action", choices=["info", "prune", "clear"])
     k.add_argument("--cache", type=Path, default=None)
@@ -437,7 +459,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         return int(args.func(args))
-    except (IngestError, FileNotFoundError, ValueError, KeyError) as exc:
+    except (IngestError, FileNotFoundError, ValueError, KeyError, RuntimeError) as exc:
+        # RuntimeError covers FaceBackendUnavailable, ModelUnavailable and BackendUnavailable.
         print(f"best-shot: error: {exc}", file=sys.stderr)
         return 2
     except KeyboardInterrupt:  # pragma: no cover

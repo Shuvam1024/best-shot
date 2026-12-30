@@ -67,12 +67,32 @@ def _sigmoid(x: float) -> float:
     return float(1.0 / (1.0 + np.exp(-x)))
 
 
+# MediaPipe's eyeBlink blendshape, measured on real bursts: open eyes ~0.02-0.25 (higher
+# when looking down), closed ~0.5-0.7 in a natural blink. A broad smile narrows the eyes
+# and lifts eyeBlink to ~0.4-0.6 without closing them (laugh squint), so under a smile
+# only a near-certain blink counts as closed.
+BLINK_CENTER = 0.40
+BLINK_SCALE = 0.07
+SMILE_SQUINT = 0.6  # mean mouthSmile above which narrowed eyes are read as a squint
+SQUINT_BLINK = 0.75  # under a smile, eyeBlink must exceed this to count as closed
+
+
+def blendshape_openness(blink: float, smile: float = 0.0) -> float:
+    """Openness in [0, 1] from a trained eyeBlink score, aware of laugh squints."""
+    score = _sigmoid((BLINK_CENTER - blink) / BLINK_SCALE)
+    if smile >= SMILE_SQUINT and blink < SQUINT_BLINK:
+        score = max(score, HALF_OPEN_BELOW)
+    return score
+
+
 def analyze_eye(
     cues: FaceCues,
     box: tuple[int, int, int, int],
     landmarks: Sequence[Pt] = (),
     mesh: bool = False,
     visible: bool = True,
+    blink: float | None = None,
+    smile: float = 0.0,
 ) -> EyeState:
     """Openness of one eye. `box` and `landmarks` are in the face crop's pixel coordinates."""
     if not visible:
@@ -86,7 +106,10 @@ def analyze_eye(
     m = cues.nonskin[y0:y1, x0:x1]
     cols = np.nonzero(m.any(axis=0))[0]
     if cols.size < 2:
-        return UNKNOWN_EYE
+        if blink is None:
+            return UNKNOWN_EYE
+        score = blendshape_openness(blink, smile)
+        return EyeState(0.0, 0.0, 0.0, score, bool(score < CLOSED_BELOW))
     # Largest contiguous column run is the eye.
     splits = np.nonzero(np.diff(cols) > 1)[0]
     groups = np.split(cols, splits + 1)
@@ -108,6 +131,8 @@ def analyze_eye(
     score = _sigmoid((geo - EAR_CENTER) / EAR_SCALE) * (0.7 + 0.3 * contrast)
     if mesh:
         score = _sigmoid((ear - 0.2) / 0.03)
+    if blink is not None:  # a trained blink score beats any geometric estimate
+        score = blendshape_openness(blink, smile)
     return EyeState(ear, aperture, contrast, float(score), bool(score < CLOSED_BELOW))
 
 

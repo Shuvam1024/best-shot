@@ -12,6 +12,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import time
 from collections import Counter
 from collections.abc import Callable, Sequence
@@ -26,6 +27,7 @@ from PIL import Image
 
 from . import __version__
 from .cache import FeatureCache
+from .category import Category, frame_category, set_category
 from .cluster import Cluster, ClusterConfig, cluster_frames
 from .embeddings import (
     EmbeddingBackend,
@@ -35,7 +37,7 @@ from .embeddings import (
     get_backend,
     phash,
 )
-from .faces import FACES_VERSION, FaceBackend, get_face_backend
+from .faces import FACES_VERSION, FaceBackend, resolve_face_backend
 from .imageops import ByteArray, FloatArray, fit_size
 from .ingest import (
     FrameRecord,
@@ -46,6 +48,7 @@ from .ingest import (
     ingest_video,
     load_image,
 )
+from .objects import Subject, resolve_subject_detector
 from .people import NO_PEOPLE, PeopleReport, analyze_people
 from .preference import PreferenceModel
 from .quality import FEATURE_NAMES, QUALITY_VERSION, analyze, features_to_vector, vector_to_features
@@ -62,8 +65,10 @@ class CullConfig:
     recursive: bool = True
     workers: int = 0
     embedding: str = "spectral"
-    faces: str = "lightweight"
+    faces: str = "auto"
     use_faces: bool = True
+    # People and animal boxes from the trained detector (detect extra), when installed.
+    use_subjects: bool = True
     clip_aesthetic: bool = False
     use_cache: bool = True
     cache_path: Path | None = None
@@ -88,6 +93,12 @@ class FrameAnalysis:
     embedding: FloatArray | None = None
     cached: bool = False
     people: PeopleReport | None = None
+    subjects: list[Subject] = field(default_factory=list)
+
+    @property
+    def category(self) -> Category:
+        faces = [f.detection.box for f in self.people.faces] if self.people else []
+        return frame_category(faces, self.subjects)
 
 
 @dataclass
@@ -145,6 +156,7 @@ class CullResult:
                 {
                     "id": c.id,
                     "kind": c.kind,
+                    "category": set_category([self.frames[m].analysis.category for m in c.members]),
                     "members": [self.frames[m].record.id for m in c.members],
                 }
                 for c in self.clusters
@@ -195,6 +207,8 @@ def _frame_dict(f: FrameResult, clusters: Sequence[Cluster]) -> dict[str, Any]:
         "eyes_label": d.eyes_label,
         "people_notes": d.people_notes,
         "faces": [fa.to_dict() for fa in f.analysis.people.faces] if f.analysis.people else [],
+        "category": f.analysis.category,
+        "subjects": [s.to_dict() for s in f.analysis.subjects],
     }
 
 
@@ -218,8 +232,12 @@ class _Analyzer:
         cache: FeatureCache | None,
         backend: EmbeddingBackend,
         faces: FaceBackend | None = None,
+        subjects: Any = None,
     ) -> None:
         self.cfg = cfg
+        self.subjects = subjects
+        self.skey = f"subjects:{subjects.name}" if subjects is not None else ""
+        self.sv = f"{subjects.version}@{cfg.analysis_side}" if subjects is not None else ""
         self.cache = cache
         self.backend = backend
         self.faces = faces
@@ -250,7 +268,10 @@ class _Analyzer:
             people = {"faces": [], "features": dict(NO_PEOPLE)}
         elif c is not None:
             people = c.get_json(key, self.pkey, self.pv)
-        cached = all(v is not None for v in (vec, fm, sal, hashes, thumb, emb, people))
+        subj: Any = [] if self.subjects is None else None
+        if self.subjects is not None and c is not None:
+            subj = c.get_json(key, self.skey, self.sv)
+        cached = all(v is not None for v in (vec, fm, sal, hashes, thumb, emb, people, subj))
         small: ByteArray | None = None
         if not cached:
             img = (
@@ -270,6 +291,10 @@ class _Analyzer:
                 people = json.loads(rep_p.to_json())
                 if c is not None:
                     c.put_json(key, self.pkey, self.pv, people)
+            if subj is None and self.subjects is not None:
+                subj = [x.to_dict() for x in self.subjects.detect(img)]
+                if c is not None:
+                    c.put_json(key, self.skey, self.sv, subj)
             if hashes is None:
                 hashes = {"dhash": f"{dhash(img):016x}", "phash": f"{phash(img):016x}"}
                 if c is not None:
@@ -299,8 +324,18 @@ class _Analyzer:
             embedding=None if emb is None else np.asarray(emb, dtype=np.float32),
             cached=cached,
             people=preport if self.faces is not None else None,
+            subjects=[Subject.from_dict(x) for x in subj or []],
         )
         return fa, small
+
+
+_HINTS_SHOWN: set[str] = set()
+
+
+def _hint_once(hint: str | None) -> None:
+    if hint and hint not in _HINTS_SHOWN:
+        _HINTS_SHOWN.add(hint)
+        print(f"best-shot: {hint}", file=sys.stderr)
 
 
 def analyze_records(
@@ -311,8 +346,15 @@ def analyze_records(
     progress: Progress | None = None,
     timings: dict[str, float] | None = None,
 ) -> list[FrameAnalysis]:
-    faces = get_face_backend(cfg.faces) if cfg.use_faces else None
-    worker = _Analyzer(cfg, cache, backend, faces)
+    faces = None
+    if cfg.use_faces:
+        faces, hint = resolve_face_backend(cfg.faces)
+        _hint_once(hint)
+    subjects = None
+    if cfg.use_subjects:
+        subjects, subject_hint = resolve_subject_detector()
+        _hint_once(subject_hint)
+    worker = _Analyzer(cfg, cache, backend, faces, subjects)
     t0 = time.perf_counter()
     results: list[tuple[FrameAnalysis, ByteArray | None]] = []
     with ThreadPoolExecutor(max_workers=cfg.n_workers()) as pool:

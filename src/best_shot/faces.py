@@ -5,7 +5,9 @@ mouth inside a face box?) are separate steps. Every backend produces the same
 `FaceDetection` record, so the eye, expression and composition models downstream never
 care which detector ran:
 
-* `LightweightFaceBackend` (default): pure NumPy. Skin chroma in YCbCr, connected
+* `LandmarkerFaceBackend` (`[detect]` extra, used automatically when installed): YuNet
+  boxes, then the MediaPipe Face Landmarker per face (478 landmarks, 52 blendshapes).
+* `LightweightFaceBackend` (fallback without the extra): pure NumPy. Skin chroma in YCbCr, connected
   components, an elliptical head model and facial-feature evidence (dark, non-skin
   holes where eyes and a mouth should be). Deterministic and dependency-free.
 * `OpenCVFaceBackend` (`[opencv]` extra): Haar cascade or YuNet boxes, refined by the
@@ -38,6 +40,7 @@ from .imageops import (
     rgb_to_ycbcr,
     to_float,
 )
+from .taskpool import shared_pool
 
 Box = tuple[float, float, float, float]  # x, y, w, h
 Pt = tuple[float, float]
@@ -91,6 +94,8 @@ class FaceDetection:
     brows: tuple[float | None, float | None] = (None, None)
     backend: str = "lightweight"
     landmark_source: str = "estimated"
+    # Trained expression scores (MediaPipe names, subject's point of view), when available.
+    blendshapes: dict[str, float] = field(default_factory=dict)
 
     @property
     def center(self) -> Pt:
@@ -111,6 +116,7 @@ class FaceDetection:
             "brows": list(self.brows),
             "backend": self.backend,
             "landmark_source": self.landmark_source,
+            **({"blendshapes": {k: round(v, 4) for k, v in self.blendshapes.items()}} if self.blendshapes else {}),
         }  # fmt: skip
 
     @classmethod
@@ -130,6 +136,7 @@ class FaceDetection:
             brows=(brows[0], brows[1]),
             backend=str(d.get("backend", "lightweight")),
             landmark_source=str(d.get("landmark_source", "estimated")),
+            blendshapes={str(k): float(v) for k, v in (d.get("blendshapes") or {}).items()},
         )
 
 
@@ -535,11 +542,15 @@ class LightweightFaceBackend:
 
 
 def _require(module: str, extra: str) -> Any:
+    if module == "mediapipe":
+        from .models import quiet_native_logs
+
+        quiet_native_logs()
     try:
         return importlib.import_module(module)
     except ImportError as exc:  # pragma: no cover - depends on the environment
         raise FaceBackendUnavailable(
-            f"the '{extra}' face backend needs {module}: pip install 'best-shot[{extra}]'"
+            f"this face backend needs {module}: pip install 'best-shot[{extra}]'"
         ) from exc
 
 
@@ -645,7 +656,12 @@ def _region(pts: NDArray[np.float64], pad: float) -> Box:
     return (float(x0 - pad * w), float(y0 - 0.5 * w), float(w * (1 + 2 * pad)), float(w))
 
 
-def mesh_to_detection(pts: NDArray[np.float64], backend: str = "mediapipe") -> FaceDetection:
+def mesh_to_detection(
+    pts: NDArray[np.float64],
+    backend: str = "mediapipe",
+    blendshapes: dict[str, float] | None = None,
+    confidence: float = 1.0,
+) -> FaceDetection:
     """Build a FaceDetection from (468+, 2) normalised FaceMesh landmarks."""
     x0, y0 = pts.min(axis=0)
     x1, y1 = pts.max(axis=0)
@@ -667,14 +683,134 @@ def mesh_to_detection(pts: NDArray[np.float64], backend: str = "mediapipe") -> F
         right_eye=EyeRegion(_region(b, 0.3), [(float(x), float(y)) for x, y in b]),
         mouth=MouthRegion(_region(m, 0.15), [(float(x), float(y)) for x, y in m]),
         yaw=yaw,
-        confidence=1.0,
+        confidence=confidence,
         brows=(float(brow_l[1]), float(brow_r[1])),
         backend=backend,
         landmark_source="mesh",
+        blendshapes=dict(blendshapes or {}),
     )
 
 
-_BACKENDS = {"lightweight": LightweightFaceBackend, "opencv": OpenCVFaceBackend, "mediapipe": MediaPipeFaceBackend}  # fmt: skip
+def crop_window(
+    box: tuple[float, float, float, float], width: int, height: int, scale: float = 1.8
+) -> tuple[int, int, int] | None:
+    """Square window (x0, y0, side) in pixels around a face box, or None when the window
+    does not overlap the image at all (the caller then keeps the detector's box)."""
+    x, y, w, h = box
+    side = max(1, round(scale * max(w, h)))
+    x0 = round(x + w / 2 - side / 2)
+    y0 = round(y + h / 2 - side / 2)
+    if x0 >= width or y0 >= height or x0 + side <= 0 or y0 + side <= 0:
+        return None
+    return x0, y0, side
+
+
+class LandmarkerFaceBackend:
+    """YuNet finds every face (small and turned ones included); the MediaPipe Face
+    Landmarker then reads 478 landmarks and 52 trained blendshapes (eyeBlink, jawOpen,
+    mouthSmile, ...) from an upscaled crop of each face. Faces the landmarker cannot
+    read fall back to YuNet's box with pixel localisation.
+    """
+
+    name = "landmarker"
+    version = FACES_VERSION + "-lm2"
+    CROP_SIDE = 256
+
+    def __init__(self, min_confidence: float = 0.7, min_face_px: int = 12) -> None:
+        from .models import model_path
+
+        self.cv2 = _require("cv2", "detect")
+        self.mp = _require("mediapipe", "detect")
+        self.min_confidence = min_confidence
+        self.min_face_px = min_face_px
+        self._detector_path = str(model_path("face_detector"))
+        self._landmarker_path = str(model_path("face_landmarker"))
+        # Task objects are not thread-safe and are costly to build: borrow them from
+        # process-wide pools so repeated runs reuse them instead of leaking new ones.
+        self._landmarkers = shared_pool(
+            "landmarker:" + self._landmarker_path, self._new_landmarker, lambda lm: lm.close()
+        )
+        self._yunets = shared_pool(
+            "yunet:" + self._detector_path,
+            lambda: self.cv2.FaceDetectorYN.create(
+                self._detector_path, "", (320, 320), self.min_confidence
+            ),
+        )
+
+    def _new_landmarker(self) -> Any:
+        vision = self.mp.tasks.vision
+        opts = vision.FaceLandmarkerOptions(
+            base_options=self.mp.tasks.BaseOptions(model_asset_path=self._landmarker_path),
+            running_mode=vision.RunningMode.IMAGE,
+            num_faces=1,
+            min_face_detection_confidence=0.3,
+            min_face_presence_confidence=0.3,
+            output_face_blendshapes=True,
+        )
+        return vision.FaceLandmarker.create_from_options(opts)
+
+    def _read_crop(
+        self, rgb: ByteArray, box: tuple[float, float, float, float]
+    ) -> tuple[NDArray[np.float64], dict[str, float]] | None:
+        H, W = rgb.shape[:2]
+        win = crop_window(box, W, H)
+        if win is None:
+            return None
+        x0, y0, side_px = win
+        x1, y1 = x0 + side_px, y0 + side_px
+        pad = ((max(0, -y0), max(0, y1 - H)), (max(0, -x0), max(0, x1 - W)), (0, 0))
+        crop = np.pad(rgb[max(0, y0) : min(H, y1), max(0, x0) : min(W, x1), :3], pad, mode="edge")
+        if crop.size == 0:
+            return None
+        crop = self.cv2.resize(np.ascontiguousarray(crop), (self.CROP_SIDE, self.CROP_SIDE))
+        img = self.mp.Image(image_format=self.mp.ImageFormat.SRGB, data=crop)
+        with self._landmarkers.borrow() as landmarker:
+            res = landmarker.detect(img)
+        if not res.face_landmarks:
+            return None
+        pts = np.array([(p.x, p.y) for p in res.face_landmarks[0]], dtype=np.float64)
+        # Crop-normalised -> image-normalised.
+        span = x1 - x0
+        pts[:, 0] = (x0 + pts[:, 0] * span) / W
+        pts[:, 1] = (y0 + pts[:, 1] * span) / H
+        shapes = {c.category_name: float(c.score) for c in (res.face_blendshapes or [[]])[0]}
+        return pts, shapes
+
+    def detect(self, rgb: ByteArray) -> list[FaceDetection]:
+        rgb = np.ascontiguousarray(rgb[..., :3])
+        H, W = rgb.shape[:2]
+        with self._yunets.borrow() as det:
+            det.setInputSize((W, H))
+            _, raw = det.detect(self.cv2.cvtColor(rgb, self.cv2.COLOR_RGB2BGR))
+        out: list[FaceDetection] = []
+        img: FloatArray | None = None
+        for f in [] if raw is None else raw:
+            x, y, w, h, conf = float(f[0]), float(f[1]), float(f[2]), float(f[3]), float(f[-1])
+            if min(w, h) < self.min_face_px:
+                continue
+            read = self._read_crop(rgb, (x, y, w, h))
+            if read is not None:
+                face = mesh_to_detection(read[0], self.name, read[1], conf)
+                # Report YuNet's box: it is the same whether or not the landmarker read the
+                # face, so face size (used to pick the set category) stays stable.
+                face.box = (x / W, y / H, w / W, h / H)
+                out.append(face)
+                continue
+            if img is None:
+                img = to_float(rgb)
+            box = (x, y, x + w, y + h)
+            loc = localize(img, (int(box[0]), int(box[1]), int(box[2]), int(box[3])))
+            out.append(
+                FaceDetection(
+                    box=(x / W, y / H, w / W, h / H), left_eye=loc.left, right_eye=loc.right,
+                    mouth=loc.mouth, yaw=loc.yaw, confidence=conf, brows=loc.brows,
+                    backend=self.name,
+                )
+            )  # fmt: skip
+        return sorted(out, key=lambda f: f.box[0])
+
+
+_BACKENDS = {"lightweight": LightweightFaceBackend, "opencv": OpenCVFaceBackend, "mediapipe": MediaPipeFaceBackend, "landmarker": LandmarkerFaceBackend}  # fmt: skip
 
 
 def get_face_backend(name: str = "lightweight", **kwargs: Any) -> FaceBackend:
@@ -684,12 +820,37 @@ def get_face_backend(name: str = "lightweight", **kwargs: Any) -> FaceBackend:
     return backend
 
 
+DETECT_HINT = (
+    "using the built-in face heuristic; for trained face and animal detection run: "
+    "pip install 'best-shot[detect]'"
+)
+
+
+def resolve_face_backend(name: str = "auto") -> tuple[FaceBackend, str | None]:
+    """Build a backend. "auto" prefers the trained detector (the detect extra) and falls
+    back to the NumPy heuristic, returning a one-line hint when it does."""
+    if name != "auto":
+        return get_face_backend(name), None
+    from .models import ModelUnavailable
+
+    try:
+        return get_face_backend("landmarker"), None
+    except FaceBackendUnavailable:
+        return get_face_backend("lightweight"), DETECT_HINT
+    except ModelUnavailable as exc:
+        return get_face_backend("lightweight"), f"using the built-in face heuristic ({exc})"
+
+
 def available_face_backends() -> dict[str, bool]:
     found = {"lightweight": True}
-    for name, module in (("opencv", "cv2"), ("mediapipe", "mediapipe")):
+    for name, module in (
+        ("opencv", "cv2"),
+        ("mediapipe", "mediapipe"),
+    ):
         try:
             importlib.import_module(module)
             found[name] = True
         except ImportError:
             found[name] = False
+    found["landmarker"] = found["opencv"] and found["mediapipe"]
     return found
