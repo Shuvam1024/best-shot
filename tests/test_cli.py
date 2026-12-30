@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from best_shot import synth
+from best_shot import ingest, synth
 from best_shot.cli import main
 from tests.conftest import requires_ffmpeg
 
@@ -183,3 +183,24 @@ def test_models_list_shows_size_license_and_status(
     assert code == 0
     assert "face_landmarker" in out and "object_detector" in out
     assert "Apache-2.0" in out and "not downloaded" in out
+
+
+def test_cull_names_skipped_files_and_why(
+    shoot: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(ingest, "HEIF_AVAILABLE", False)
+    only_heic = tmp_path / "phone"
+    only_heic.mkdir()
+    (only_heic / "IMG_0001.heic").write_bytes(b"x")
+    code, _, err = _run(["cull", str(only_heic), "-o", str(tmp_path / "o1"), "--no-cache",
+                         "--no-gallery", "--faces", "lightweight"], capsys)  # fmt: skip
+    assert code == 2 and "best-shot[heic]" in err
+    mixed = tmp_path / "mixed"
+    mixed.mkdir()
+    for p in sorted(shoot.glob("*.jpg"))[:2]:
+        (mixed / p.name).write_bytes(p.read_bytes())
+    (mixed / "IMG_0002.heic").write_bytes(b"x")
+    code, out, _ = _run(["cull", str(mixed), "-o", str(tmp_path / "o2"), "--no-cache",
+                         "--no-gallery", "--faces", "lightweight"], capsys)  # fmt: skip
+    assert code == 0
+    assert "skipped 1" in out and "IMG_0002.heic" in out and "best-shot[heic]" in out

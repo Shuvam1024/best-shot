@@ -162,6 +162,9 @@ def face_focus(focus_map: FloatArray | None, box: tuple[float, float, float, flo
     return float(np.quantile(tiles, 0.75)) if tiles.size else 0.0
 
 
+UNREAD_EXPRESSION = 0.5  # neutral expression score when no face is big enough to read
+
+
 def eyes_unknown_reason(
     det: FaceDetection, gray: FloatArray, fx0: int, fy0: int, W: int, H: int
 ) -> str:
@@ -244,7 +247,9 @@ def people_features(faces: Sequence[FaceAnalysis]) -> dict[str, float]:
     if not faces:
         return dict(NO_PEOPLE)
     g = group_eyes([f.eye_open for f in faces])
-    ex = [f.expression.score for f in faces]
+    # A face too small for its eyes is too small for its mouth and head turn as well.
+    readable = [f for f in faces if f.eyes_unknown != "small"]
+    ex = [f.expression.score for f in readable] or [UNREAD_EXPRESSION]
     sh = [f.sharpness for f in faces]
     comp, cropped = face_composition(
         [
@@ -263,10 +268,10 @@ def people_features(faces: Sequence[FaceAnalysis]) -> dict[str, float]:
         "half_open_count": float(g.half_open),
         "expression_mean": float(np.mean(ex)),
         "expression_min": float(np.min(ex)),
-        "smile_mean": float(np.mean([f.expression.smile for f in faces])),
-        "mouth_open_max": float(max(f.expression.mouth_open for f in faces)),
-        "mid_speech_count": float(sum(f.expression.mid_speech for f in faces)),
-        "yaw_max": float(max(abs(f.detection.yaw) for f in faces)),
+        "smile_mean": float(np.mean([f.expression.smile for f in readable])) if readable else 0.0,
+        "mouth_open_max": max((f.expression.mouth_open for f in readable), default=0.0),
+        "mid_speech_count": float(sum(f.expression.mid_speech for f in readable)),
+        "yaw_max": max((abs(f.detection.yaw) for f in readable), default=0.0),
         "face_sharpness_min": float(np.min(sh)),
         "face_sharpness_mean": float(np.mean(sh)),
         "face_composition": comp,
@@ -388,7 +393,7 @@ def burst_relative(
                     adjust[m].reasons.append("half_blink")
                     adjust[m].person_notes.append(f"person {p + 1}: half-blink")
             excess = f.expression.mouth_open - med_mouth
-            if excess > 0.12 and f.expression.lift < med_lift + 0.03:
+            if excess > 0.12 and f.eyes_unknown != "small" and f.expression.lift < med_lift + 0.03:
                 dev += 3.0 * excess
                 if not f.expression.mid_speech:
                     adjust[m].reasons.append("mid_speech_mouth")

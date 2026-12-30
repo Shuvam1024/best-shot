@@ -118,3 +118,29 @@ def test_parse_exif_datetime_rejects_garbage() -> None:
     assert ingest.parse_exif_datetime("garbage") is None
     assert ingest.parse_exif_datetime(None) is None
     assert ingest.parse_exif_datetime("2026:01:02 03:04:05") is not None
+
+
+def test_heic_photos_are_found(tmp_path: Path) -> None:
+    (tmp_path / "IMG_0001.HEIC").write_bytes(b"x")
+    (tmp_path / "IMG_0002.heif").write_bytes(b"x")
+    assert [p.name for p in ingest.scan_photos(tmp_path)] == ["IMG_0001.HEIC", "IMG_0002.heif"]
+
+
+def test_heic_without_its_decoder_is_skipped_with_an_install_hint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ingest, "HEIF_AVAILABLE", False)
+    (tmp_path / "IMG_0001.heic").write_bytes(b"not decodable here")
+    records, skipped = ingest.ingest_photos(tmp_path)
+    assert records == [] and len(skipped) == 1
+    assert "best-shot[heic]" in skipped[0][1]
+
+
+def test_heic_round_trip(tmp_path: Path, textured: np.ndarray) -> None:
+    pytest.importorskip("pillow_heif")
+    path = tmp_path / "phone.heic"
+    Image.fromarray(textured).save(path, format="HEIF", quality=90)
+    _, w, h = ingest.read_exif(path)
+    assert (w, h) == (textured.shape[1], textured.shape[0])
+    rgb = ingest.load_image(path, max_side=64)
+    assert rgb.dtype == np.uint8 and max(rgb.shape[:2]) == 64

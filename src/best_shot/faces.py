@@ -46,7 +46,7 @@ Box = tuple[float, float, float, float]  # x, y, w, h
 Pt = tuple[float, float]
 BoolArray = NDArray[np.bool_]
 
-FACES_VERSION = "f3"
+FACES_VERSION = "f4"
 # Eyes sit about this far either side of the face axis (radians); see mesh_yaw.
 MESH_EYE_ANGLE = float(np.radians(20.0))
 # Skin chroma box (BT.601 full range). Chroma is largely independent of skin tone;
@@ -731,8 +731,9 @@ class LandmarkerFaceBackend:
     CROP_SIDE = 256
 
     def __init__(self, min_confidence: float = 0.7, min_face_px: int = 12) -> None:
-        from .models import model_path
+        from .models import model_path, quiet_native_logs
 
+        quiet_native_logs()
         self.cv2 = _require("cv2", "detect")
         self.mp = _require("mediapipe", "detect")
         self.min_confidence = min_confidence

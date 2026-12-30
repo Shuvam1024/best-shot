@@ -497,7 +497,8 @@ def cull_photos(
     records, skipped = ingest_photos(root, cfg.recursive, cfg.hash_mode)
     timings["ingest"] = time.perf_counter() - t_start
     if not records:
-        raise IngestError(f"no supported photos found under {root}")
+        why = "; ".join(sorted({reason for _, reason in skipped}))[:300]
+        raise IngestError(f"no supported photos found under {root}" + (f" ({why})" if why else ""))
     cache = _open_cache(cfg)
     try:
         analyses = analyze_records(records, cfg, cache, backend, progress, timings)

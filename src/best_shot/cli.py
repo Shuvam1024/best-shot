@@ -1,4 +1,4 @@
-"""Command line interface: cull, video, train-prefs, demo, benchmark, cache."""
+"""Command line interface: cull, video, eval, train-prefs, demo, benchmark, models, cache."""
 
 from __future__ import annotations
 
@@ -150,6 +150,10 @@ def _summary(result: CullResult, paths: dict[str, Path], quiet: bool) -> None:
         hits, misses = cs["hits"], cs["misses"]
         rate = hits / max(1, hits + misses)
         print(_c(f"  cache: {rate:.0%} hit rate ({hits} hits, {misses} misses)", DIM))
+    if result.skipped:
+        print(_c(f"  skipped {len(result.skipped)} file(s):", YELLOW))
+        for path, why in result.skipped[:5]:
+            print(_c(f"   {path.name}: {why}", DIM))
     reasons = result.reason_counts()
     if reasons:
         top = ", ".join(f"{k} x{v}" for k, v in list(reasons.items())[:6])
@@ -351,6 +355,40 @@ def cmd_models(a: argparse.Namespace) -> int:
     return 0
 
 
+def _int_range(lo: int, hi: int | None) -> Any:
+    def parse(text: str) -> int:
+        value = int(text)
+        if value < lo or (hi is not None and value > hi):
+            bound = f"between {lo} and {hi}" if hi is not None else f"at least {lo}"
+            raise argparse.ArgumentTypeError(f"must be {bound}, got {value}")
+        return value
+
+    return parse
+
+
+def cmd_eval(a: argparse.Namespace) -> int:
+    from .evaluate import evaluate
+
+    cfg = CullConfig(workers=a.workers, use_cache=not a.no_cache, cache_path=a.cache, faces=a.faces)
+    t0 = time.perf_counter()
+    m = evaluate(a.photos, a.out, cfg, per_set=a.per_set, seed=a.seed, limit=a.limit)
+    if a.quiet:
+        return 0
+    lo, hi = m["top1_ci95"]
+    if m["reused_sets"]:
+        print(f"reusing {m['sets']} test set(s) in {a.out}")
+    print(f"{m['sets']} sets in {time.perf_counter() - t0:.1f}s")
+    print(f"kept the original  {m['top1']:.0%}  (95% CI {lo:.0%}-{hi:.0%})")
+    print(f"  sharpest frame   {m['baseline_sharpest']:.0%}")
+    print(f"  random frame     {m['baseline_random']:.0%}")
+    print(f"original beats each copy  {m['pairwise']:.0%}")
+    named = ", ".join(f"{d} {v:.0%}" for d, v in m["reason_recall"].items() if v is not None)
+    print(f"defect named in the reasons: {named}")
+    sheet = " (see misses.jpg)" if m["misses"] else ""
+    print(f"{len(m['misses'])} misses{sheet}; details in {a.out / 'metrics.json'}")
+    return 0
+
+
 def cmd_cache(a: argparse.Namespace) -> int:
     with FeatureCache(a.cache) as cache:
         if a.action == "info":
@@ -377,7 +415,7 @@ def cmd_cache(a: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="best-shot",
-        description="Local-first AI photo burst culling and video hero-frame extraction.",
+        description="Tiebreak: keep the best frame of every set of similar photos, with a reason for each.",
     )
     p.add_argument("--version", action="version", version=f"best-shot {__version__}")
     sub = p.add_subparsers(dest="command", required=True)
@@ -415,6 +453,21 @@ def build_parser() -> argparse.ArgumentParser:
         "--all-picks", action="store_true", help="export every shot hero, not just the storyboard"
     )
     v.set_defaults(func=cmd_video)
+
+    e = sub.add_parser("eval", help="measure picks on copies of your photos with known defects")
+    e.add_argument("photos", type=Path, help="a folder of photos, or of burst folders")
+    e.add_argument("--out", type=Path, required=True, help="where the test sets and metrics go")
+    e.add_argument("--per-set", type=_int_range(1, 6), default=4,
+                   help="defective copies per photo, 1 to 6 (default 4)")  # fmt: skip
+    e.add_argument("--seed", type=int, default=0)
+    e.add_argument("--limit", type=_int_range(1, None), help="use at most this many photos")
+    e.add_argument("--faces", default="auto",
+                   choices=["auto", "landmarker", "lightweight", "opencv", "mediapipe"])  # fmt: skip
+    e.add_argument("--workers", type=int, default=2)
+    e.add_argument("--cache", type=Path, help=f"cache file (default {default_cache_path()})")
+    e.add_argument("--no-cache", action="store_true")
+    e.add_argument("-q", "--quiet", action="store_true")
+    e.set_defaults(func=cmd_eval)
 
     t = sub.add_parser("train-prefs", help="learn your taste from gallery picks")
     t.add_argument("picks", type=Path, help="picks.json exported from the gallery")
@@ -477,8 +530,11 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 def legacy_main(argv: Sequence[str] | None = None) -> int:
-    """The `burstpick` command from before the rename; kept for one release."""
-    print("burstpick has been renamed to best-shot; this alias will be removed.", file=sys.stderr)
+    """The `burstpick` command from before the rename; removed in 0.4."""
+    print(
+        "burstpick has been renamed to best-shot; this alias will be removed in 0.4.",
+        file=sys.stderr,
+    )
     return main(argv)
 
 

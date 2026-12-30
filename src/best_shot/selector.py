@@ -34,6 +34,9 @@ GRAD_KEYS = ("grad_e0", "grad_e45", "grad_e90", "grad_e135")
 MIN_BURST_REFERENCE = 6
 
 # Reasons that disqualify a frame from being a pick on their own.
+NOISE_REL = 1.8  # grain this many times the other frames' median noise is flagged
+NOISE_LUMA = 0.45  # noise is compared as if each frame had this mean brightness
+NOISE_ABS = 0.006  # ...when it is also this much higher (luma, 0-1), so clean sets stay quiet
 HARD_DEFECTS = frozenset(
     {"soft_subject", "motion_blur", "misfocus", "clipped_highlights", "underexposed", "overexposed"}
 )
@@ -59,6 +62,7 @@ GATES: Mapping[str, float] = {
     "tilted_horizon": 0.9,
     "face_not_found": 0.8,
     "jpeg_artifacts": 0.7,
+    "noisy": 0.8,
 }
 JPEG_POOR = 50.0  # estimated JPEG quality below this shows blocking and ringing
 JPEG_WORSE = 20.0  # and this far below the best copy in the set
@@ -227,7 +231,8 @@ def scoring_features(f: Mapping[str, float], use_people: bool) -> Mapping[str, f
 def objective_reasons(
     features: Sequence[Mapping[str, float]], members: Sequence[int]
 ) -> dict[int, list[str]]:
-    """Animal focus, subject edge cuts and tilted horizons, judged within one set."""
+    """Animal focus, subject edge cuts, tilted horizons, JPEG damage and grain, judged within
+    one set."""
     out: dict[int, list[str]] = {i: [] for i in members}
     sharp = {i: features[i].get("region_sharpness", -1.0) for i in members}
     best = max((v for v in sharp.values() if v > 0), default=0.0)
@@ -247,6 +252,20 @@ def objective_reasons(
     for i, q in qualities.items():
         if q < JPEG_POOR and (len(qualities) == 1 or best_q - q >= JPEG_WORSE):
             out[i].append("jpeg_artifacts")
+    # Grain relative to brightness: scaling exposure scales noise with the signal.
+    sigmas = {
+        i: features[i].get("noise_sigma", 0.0)
+        * NOISE_LUMA
+        / max(features[i].get("mean_luma", NOISE_LUMA), 0.05)
+        for i in members
+    }
+    for i, sig in sigmas.items():
+        # Against the median of the other frames: a blurred frame reads as almost noise-free,
+        # so the set's minimum would make every normal frame look grainy.
+        others = [v for j, v in sigmas.items() if j != i]
+        ref = float(np.median(others)) if others else sig
+        if others and sig >= NOISE_REL * ref and sig - ref >= NOISE_ABS:
+            out[i].append("noisy")
     if len(lines) >= 2:
         level = min(lines.values())
         for i, tilt in lines.items():

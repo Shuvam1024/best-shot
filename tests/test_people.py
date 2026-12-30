@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
@@ -137,3 +139,27 @@ def test_unknown_reason_survives_json(burst: list) -> None:  # type: ignore[type
     face = P.analyze_face(to_float(rgb), replace(det, yaw=-0.9))
     back = P.FaceAnalysis.from_dict(face.to_dict())
     assert back.eyes_unknown == "profile"
+
+
+def test_tiny_faces_do_not_decide_expression(reports: list[P.PeopleReport]) -> None:
+    """A distant bystander's mouth and head turn can't be read, so they don't count."""
+    face = next(f for r in reports for f in r.faces if not f.expression.mid_speech)
+    tiny = replace(
+        face,
+        detection=replace(face.detection, yaw=0.95),
+        expression=replace(face.expression, mid_speech=True, score=0.1, mouth_open=0.9),
+        eye_open=None,
+        eyes_unknown="small",
+    )
+    alone, both = P.people_features([face]), P.people_features([face, tiny])
+    assert both["n_faces"] == 2.0 and both["eyes_unknown_count"] == 1.0
+    for key in (
+        "mid_speech_count",
+        "yaw_max",
+        "expression_min",
+        "expression_mean",
+        "mouth_open_max",
+    ):
+        assert both[key] == alone[key], key
+    only_tiny = P.people_features([tiny])
+    assert only_tiny["mid_speech_count"] == 0.0 and only_tiny["yaw_max"] == 0.0

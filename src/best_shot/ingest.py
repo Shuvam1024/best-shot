@@ -8,6 +8,7 @@ inside the decoder, and kept in memory as small RGB arrays.
 from __future__ import annotations
 
 import hashlib
+import importlib
 import itertools
 import json
 import os
@@ -25,7 +26,29 @@ from PIL import Image, ImageOps
 
 from .imageops import ByteArray, fit_size
 
-IMAGE_EXTS = frozenset({".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp", ".bmp"})
+HEIF_EXTS = frozenset({".heic", ".heif"})  # iPhone and many Android cameras
+IMAGE_EXTS = frozenset({".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp", ".bmp"}) | HEIF_EXTS
+HEIF_HINT = "HEIC photos need the pillow-heif package: pip install 'best-shot[heic]'"
+
+
+def _enable_heif() -> bool:
+    """Teach Pillow to open HEIC/HEIF when the optional pillow-heif package is installed."""
+    try:
+        module = importlib.import_module("pillow_heif")
+    except ImportError:
+        return False
+    module.register_heif_opener()
+    return True
+
+
+HEIF_AVAILABLE = _enable_heif()
+
+
+def require_decoder(path: Path) -> None:
+    if path.suffix.lower() in HEIF_EXTS and not HEIF_AVAILABLE:
+        raise IngestError(f"cannot read {path.name}: {HEIF_HINT}")
+
+
 VIDEO_EXTS = frozenset({".mp4", ".mov", ".mkv", ".avi", ".m4v", ".webm"})
 HashMode = Literal["fast", "full"]
 _CHUNK = 64 * 1024
@@ -191,6 +214,7 @@ def exif_from_image(img: Image.Image) -> ExifInfo:
 
 def read_exif(path: Path) -> tuple[ExifInfo, int, int]:
     """Read EXIF and oriented pixel size without decoding pixel data."""
+    require_decoder(path)
     try:
         with Image.open(path) as img:
             info = exif_from_image(img)
@@ -208,6 +232,7 @@ def read_exif(path: Path) -> tuple[ExifInfo, int, int]:
 
 def load_image(path: Path, max_side: int = 1024) -> ByteArray:
     """Decode to oriented RGB uint8 with the long side <= max_side (JPEG draft mode)."""
+    require_decoder(path)
     try:
         with Image.open(path) as img:
             if img.format == "JPEG":

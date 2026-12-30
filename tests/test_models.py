@@ -63,3 +63,12 @@ def test_registry_pins_the_detection_models() -> None:
     assert {"face_detector", "face_landmarker", "object_detector"} <= set(M.MODELS)
     for spec in M.MODELS.values():
         assert len(spec.sha256) == 64 and spec.bytes > 0 and spec.license in {"Apache-2.0", "MIT"}
+
+
+def test_native_libraries_are_told_to_keep_quiet(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("GLOG_minloglevel", "TF_CPP_MIN_LOG_LEVEL", "OPENCV_LOG_LEVEL"):
+        monkeypatch.delenv(name, raising=False)
+    M.quiet_native_logs()
+    import os
+
+    assert os.environ["OPENCV_LOG_LEVEL"] == "ERROR"

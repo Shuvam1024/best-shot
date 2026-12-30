@@ -7,7 +7,7 @@ def test_keeper_sentence() -> None:
     line = R.sentence(["all_eyes_open", "sharpest_in_set", "close_call"], best=True)
     assert line == (
         "Kept: everyone's eyes are open; the sharpest frame in the set. "
-        "a close call: the runner-up is nearly as good"
+        "A close call: the runner-up is nearly as good"
     )
 
 
@@ -51,3 +51,10 @@ def test_a_keeper_always_names_its_own_flaws() -> None:
         line
         == "Kept: everyone's eyes are open (still: someone is caught mid-word; someone is turned away from the camera)"
     )
+
+
+def test_a_near_duplicate_is_not_also_called_a_runner_up() -> None:
+    line = R.sentence(
+        ["burst_runner_up", "near_duplicate", "softer_than_keeper"], best=False, keeper="k.jpg"
+    )
+    assert line == "Lost to k.jpg: near-identical to the chosen frame; softer than the keeper"

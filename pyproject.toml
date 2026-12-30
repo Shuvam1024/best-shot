@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "best-shot"
-version = "0.2.0"
-description = "Burst-shot best-frame and micro-expression ranker: groups near-duplicate bursts and picks the frame where everyone's eyes are open, with blink, expression, motion-blur and composition scoring, XMP sidecars and an HTML contact sheet."
+version = "0.3.0"
+description = "Tiebreak: picks the best frame from any set of similar photos (people, animals, scenes) and explains in plain English why the others lost."
 readme = "README.md"
 license = { file = "LICENSE" }
 authors = [{ name = "Shuvam Mukherjee" }]
@@ -35,11 +35,13 @@ opencv = ["opencv-python-headless>=4.8,<5"]
 mediapipe = ["mediapipe>=0.10.21"]
 # Trained detectors (YuNet + MediaPipe Face Landmarker, EfficientDet-Lite0 animals).
 detect = ["mediapipe>=0.10.21"]
-dev = ["pytest>=8", "ruff>=0.5", "mypy>=1.10", "matplotlib>=3.8"]
+# HEIC/HEIF photos from phones.
+heic = ["pillow-heif>=0.18"]
+dev = ["pytest>=8", "ruff>=0.5", "mypy>=1.10", "matplotlib>=3.8", "pillow-heif>=0.18"]
 
 [project.scripts]
 best-shot = "best_shot.cli:main"
-burstpick = "best_shot.cli:legacy_main"  # old name, kept for one release
+burstpick = "best_shot.cli:legacy_main"  # old name, removed in 0.4
 
 [project.urls]
 Homepage = "https://github.com/Shuvam1024/best-shot"

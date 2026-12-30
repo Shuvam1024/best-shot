@@ -67,7 +67,8 @@ MODELS: dict[str, ModelSpec] = {
 
 
 def quiet_native_logs() -> None:
-    """Silence MediaPipe/TFLite start-up chatter on stderr (set before importing mediapipe)."""
+    """Silence MediaPipe, TFLite and OpenCV start-up chatter on stderr (set before import)."""
+    os.environ.setdefault("OPENCV_LOG_LEVEL", "ERROR")
     os.environ.setdefault("GLOG_minloglevel", "2")
     os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "2")
 

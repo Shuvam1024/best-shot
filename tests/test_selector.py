@@ -279,3 +279,34 @@ def test_jpeg_quality_is_compared_among_jpegs_only() -> None:
         0: [],
         1: [],
     }
+
+
+def test_a_grainy_frame_is_flagged_against_the_rest_of_its_set() -> None:
+    sigmas = [0.009, 0.017, 0.001, 0.006, 0.006]  # a blurred copy reads as almost noise-free
+    out = S.objective_reasons([feat(noise_sigma=s) for s in sigmas], range(5))
+    assert [i for i, r in out.items() if "noisy" in r] == [1]
+
+
+def test_even_grain_across_a_burst_is_not_flagged() -> None:
+    out = S.objective_reasons([feat(noise_sigma=s) for s in (0.03, 0.032, 0.029)], range(3))
+    assert not any("noisy" in r for r in out.values())
+    assert S.objective_reasons([feat(noise_sigma=0.05)], [0]) == {0: []}
+
+
+def test_grain_costs_a_frame_its_place() -> None:
+    feats = [feat(noise_sigma=0.04), feat(noise_sigma=0.01, thirds_alignment=0.6)]
+    out = S.select(feats, [Cluster(0, [0, 1], "burst")], emb(2), S.SelectConfig(portfolio_k=0))
+    assert out[1].best and "noisy" in out[0].reasons
+    assert "grainier" in R.sentence(out[0].reasons, best=False, keeper="b.jpg")
+
+
+def test_a_darker_frame_does_not_make_a_normal_one_look_grainy() -> None:
+    """Darkening scales noise down with the signal, so grain is judged relative to brightness."""
+    frames = [
+        feat(noise_sigma=0.010, mean_luma=0.45),  # the original
+        feat(noise_sigma=0.004, mean_luma=0.2),  # a darker frame of the same scene
+        feat(noise_sigma=0.001, mean_luma=0.45),  # a blurred frame
+        feat(noise_sigma=0.005, mean_luma=0.22),
+    ]
+    out = S.objective_reasons(frames, range(4))
+    assert not any("noisy" in r for r in out.values())

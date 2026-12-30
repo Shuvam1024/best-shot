@@ -19,6 +19,7 @@ REASON_TEXT: dict[str, str] = {
     "overexposed": "frame is too bright",
     "flat_contrast": "low contrast / hazy tones",
     "jpeg_artifacts": "heavy JPEG compression (blocky, smeared detail)",
+    "noisy": "grainier than the other frames",
     "weak_composition": "framing misses the rule of thirds / headroom",
     # People.
     "all_eyes_open": "everyone's eyes are open",
@@ -95,12 +96,14 @@ def sentence(
         if bad:  # a keeper's own flaws are part of the honest answer
             line += " (still: " + "; ".join(text(r) for r in bad[:2]) + ")"
         if "close_call" in reasons:
-            line += ". " + text("close_call")
+            line += ". " + text("close_call").capitalize()
         return line
     shared = set(keeper_reasons)
     bad = [r for r in reasons if r not in KEEPER_REASONS and r not in INFO_ONLY and r not in shared]
+    if "near_duplicate" in bad:  # says the same thing, more precisely
+        bad = [r for r in bad if r != "burst_runner_up"]
     lost = f"Lost to {keeper}" if keeper else "Not kept"
     if not bad:
         bad = ["slightly_behind"]
     line = lost + ": " + "; ".join(text(r) for r in bad[:limit])
-    return line + (". " + text("close_call") if "close_call" in reasons else "")
+    return line + (". " + text("close_call").capitalize() if "close_call" in reasons else "")
